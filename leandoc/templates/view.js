@@ -351,6 +351,10 @@ function restyle() {
   $('edges').append(...hot);  // draw them over the rest
 }
 
+function place(d) {
+  return d.file && ` · ${d.file}${d.line ? `:${d.line}` : ''}`;
+}
+
 // card says what the node under the pointer
 // is: its label leaves out the namespace,
 // and its statement is otherwise a click
@@ -359,7 +363,7 @@ function restyle() {
 function card(n) {
   const write = (d) => show($('card'),
     el('b', {}, n.name),
-    el('div', { class: 'meta' }, describe(n), d && d.file && ` · ${d.file}:${d.line}`),
+    el('div', { class: 'meta' }, describe(n), d && place(d)),
     d && el('pre', {}, d.statement));
   write(null);
   if (n.known) detail(n.key).then((d) => { if (hover === n.key) write(d); }, () => {});
@@ -530,7 +534,7 @@ async function select(key) {
   const statement = d.links.filter((l) => l.statement);
   show(panel,
     el('h2', {}, d.name),
-    el('div', { class: 'meta' }, d.kind, d.file && ` · ${d.file}:${d.line}`),
+    el('div', { class: 'meta' }, d.kind, place(d)),
     d.key !== d.name && el('div', { class: 'meta' }, d.key),
     el('pre', {}, d.statement),
     d.unresolved && el('p', { class: 'warn' },
