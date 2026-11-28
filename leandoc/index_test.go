@@ -80,7 +80,7 @@ func openFixture(t *testing.T, root string, toolchain ...string) *catalog {
 		t.Fatal(err)
 	}
 	cat := &catalog{root: root}
-	t.Cleanup(func() { cat.Close() })
+	t.Cleanup(cat.Close)
 	for _, c := range all {
 		switch c.kind {
 		case "packages":

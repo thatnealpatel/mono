@@ -55,12 +55,10 @@ func openCatalog(ctx context.Context, root string, stderr io.Writer) (*catalog, 
 	return cat, nil
 }
 
-func (cat *catalog) Close() error {
-	var errs []error
+func (cat *catalog) Close() {
 	for _, ix := range cat.indexes {
-		errs = append(errs, ix.Close())
+		ix.Close()
 	}
-	return errors.Join(errs...)
 }
 
 func openCorpus(ctx context.Context, root, cache string, env *lakeEnv, c *corpus, stderr io.Writer) (*indexing.Index, error) {
