@@ -134,20 +134,57 @@ function describe(n) {
 // refresh asks for the graph and draws it,
 // keeping the node named anchor where it is
 // on the screen.
-// graphURL names the graph as it is, or as
-// it would be with one more node open.
-function graphURL(also) {
+// query names the graph as it is, or as it
+// would be with one more node open, in the
+// words /api/graph is asked in.
+function query(also) {
   const q = new URLSearchParams({ root: state.root });
   for (const k of state.open) q.append('open', k);
   if (also) q.append('open', also);
   for (const k of state.pinned) q.append('pin', k);
   if ($('statements').checked) q.set('statements', '1');
   if ($('all').checked) q.set('all', '1');
-  return '/api/graph?' + q;
+  return q;
+}
+function graphURL(also) {
+  return '/api/graph?' + query(also);
+}
+
+// The fragment of the page's address holds
+// the view: that query, and the selection.
+// So a view is a link, and Back undoes a
+// change to one. here is the view as the
+// fragment would say it, and there is what
+// the fragment says.
+function here() {
+  const q = query();
+  if (state.selected) q.set('select', state.selected);
+  return q.toString();
+}
+function there() {
+  return new URLSearchParams(location.hash.slice(1)).toString();
+}
+
+// remember writes the view to the fragment,
+// as a new entry in the history or over the
+// current one. It reports whether the view
+// was not the one already there.
+function remember(push) {
+  if (!state.root || here() === there()) return false;
+  history[push ? 'pushState' : 'replaceState'](null, '', '#' + here());
+  notice();
+  return true;
+}
+
+// notice says something beside the controls
+// until the view next changes.
+function notice(...children) {
+  show($('notice'), ...children);
 }
 
 async function refresh(anchor) {
   if (!state.root) return;
+  remember(true);
   const turn = ++drawing;
   let g;
   try {
@@ -393,15 +430,49 @@ async function reveal(parent, key) {
 }
 
 function setRoot(key) {
-  state.root = key;
-  state.open = new Set([key]);
-  state.pinned = new Set();
-  placed = new Map();
-  const hash = '#' + encodeURIComponent(key);
-  if (location.hash !== hash) location.hash = hash;
-  document.title = key + ' · leandoc view';
+  return jump({ root: key, open: [key], statements: $('statements').checked, all: $('all').checked }, true);
+}
+
+// jump replaces the view by v, which is one
+// as the server's /api/jump has them, and
+// reports whether that changed it. What v
+// selects is brought into sight.
+async function jump(v, push) {
+  if (v.root !== state.root) placed = new Map();
+  state.root = v.root;
+  state.open = new Set(v.open || []);
+  state.pinned = new Set(v.pin || []);
+  state.selected = v.select || v.root;
+  state.cycle = 0;
+  $('statements').checked = !!v.statements;
+  $('all').checked = !!v.all;
+  document.title = v.root + ' · leandoc view';
+  const moved = remember(push);
+  const key = state.selected;
+  await refresh(v.root);
+  if (state.selected !== key) return moved;
+  const p = placed.get(key), box = $('canvas').getBoundingClientRect();
+  if (p) {
+    const x = view.x + p.x * view.k, y = view.y + p.y * view.k;
+    if (x < 0 || x + p.w * view.k > box.width || y < 0 || y + H * view.k > box.height) {
+      view.x += box.width / 2 - x - p.w * view.k / 2;
+      view.y += box.height / 2 - y;
+      applyView();
+    }
+  }
   select(key);
-  return refresh(key);
+  return moved;
+}
+
+// arrive takes a view the server passes on
+// from an agent, and says so: the view has
+// changed under the reader's hands.
+async function arrive(v) {
+  const had = state.root;
+  const moved = await jump(v, true);
+  const undo = el('button', { title: 'Go back to the view before' }, 'undo');
+  undo.addEventListener('click', () => history.back());
+  notice('view set through /api/jump', had && moved && undo);
 }
 
 function linkList(title, parent, links) {
@@ -418,7 +489,7 @@ function linkList(title, parent, links) {
 // rendered holds a docstring the server made
 // HTML of. Its links open apart from the
 // graph, and those within it go nowhere:
-// the fragment of this page names the root.
+// the fragment of this page holds the view.
 function rendered(html) {
   const div = el('div', { class: 'markdown' });
   div.innerHTML = html;
@@ -432,6 +503,7 @@ function rendered(html) {
 async function select(key) {
   state.selected = key;
   state.cycle = 0;
+  remember(false);
   restyle();
   const panel = $('panel');
   const p = placed.get(key);
@@ -688,19 +760,41 @@ canvas.addEventListener('wheel', (ev) => {
   applyView();
 }, { passive: false });
 
+// fromHash shows the view the fragment
+// holds. A fragment that is only a key is
+// that declaration, opened.
 function fromHash() {
-  let key = '';
-  try {
-    key = decodeURIComponent(location.hash.slice(1));
-  } catch (err) {
-    key = '';
+  const text = location.hash.slice(1);
+  let v;
+  if (text.startsWith('root=')) {
+    const q = new URLSearchParams(text);
+    v = {
+      root: q.get('root'), open: q.getAll('open'), pin: q.getAll('pin'),
+      statements: q.has('statements'), all: q.has('all'), select: q.get('select'),
+    };
+  } else {
+    let key = '';
+    try {
+      key = decodeURIComponent(text);
+    } catch (err) {
+      key = '';
+    }
+    v = { root: key, open: [key], statements: $('statements').checked, all: $('all').checked };
   }
-  if (key && key !== state.root) {
-    $('q').value = key;
-    setRoot(key);
-  }
+  if (!v.root || state.root && here() === there()) return;
+  $('q').value = v.root;
+  notice();
+  jump(v, false);
 }
 window.addEventListener('hashchange', fromHash);
+
+// The server passes on each view posted to
+// /api/jump, and tells a page just opened
+// of the last, which is where to start if
+// the address did not say.
+const events = new EventSource('/api/events');
+events.addEventListener('jump', (ev) => arrive(JSON.parse(ev.data)));
+events.addEventListener('last', (ev) => { if (!state.root) arrive(JSON.parse(ev.data)); });
 
 $('panel').replaceChildren(
   el('h2', {}, 'leandoc view'),

@@ -88,12 +88,23 @@ size of Mathlib takes a few minutes.
 leandoc view serves a page that draws what a proof
 uses: pick a theorem, see the declarations its proof
 term mentions, and expand any of them in place.
+The address of the page holds the view, so a view
+is a link and Back undoes a change to one.
+
+An agent shows a view on every open page by posting
+it to /api/jump as JSON: root, the keys to open and
+to pin, statements, all, and select, which are what
+/api/graph is asked with. Keys listed under reveal
+are brought into view by opening a shortest path
+to each from the root. The answer is the view as
+worked out, its graph, and the number of pages.
 
 examples:
 	leandoc Nat.add_comm
 	leandoc List.map
 	leandoc group homomorphism
 	leandoc view -port 9001
+	curl -d '{"root": "Nat.add_comm", "reveal": ["Nat.succ_add"]}' localhost:8000/api/jump
 
 flags:
   -v      include BM25 score in output

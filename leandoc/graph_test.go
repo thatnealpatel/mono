@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -97,6 +98,42 @@ func TestGraph(t *testing.T) {
 				t.Errorf("edges = %s, want %s", got, want)
 			}
 		})
+	}
+}
+
+func TestReveal(t *testing.T) {
+	links := testLinks("A: B C d E~ F*", "B: D", "C: D B", "D: G", "d: G h", "h: K")
+	tests := []struct {
+		name   string
+		reveal []string
+		nodes  string
+		pinned string
+	}{
+		{"Root", []string{"A"}, "A@0+", ""},
+		{"Drawn", []string{"G"}, "A@0- B@1- C@1+ F@1 D@2- G@3", ""},
+		{"Statement", []string{"E"}, "A@0- B@1+ C@1+ E@1 F@1", "E"},
+		{"Hidden", []string{"h"}, "A@0- B@1+ C@1+ d@1- F@1 G@2 h@2+", "d h"},
+		{"Several", []string{"D", "h"}, "A@0- B@1- C@1+ d@1- F@1 D@2+ G@2 h@2+", "d h"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			q := &graphQuery{root: "A", open: set(nil), pinned: set(nil)}
+			if err := q.reveal(tt.reveal, links); err != nil {
+				t.Fatal(err)
+			}
+			if got, want := shape(testGraph(t, q, links)), tt.nodes; got != want {
+				t.Errorf("nodes = %s, want %s", got, want)
+			}
+			if got, want := strings.Join(keys(q.pinned), " "), tt.pinned; got != want {
+				t.Errorf("pinned = %s, want %s", got, want)
+			}
+		})
+	}
+
+	q := &graphQuery{root: "A", open: set(nil), pinned: set(nil)}
+	var lost *unreachedError
+	if err := q.reveal([]string{"Z"}, links); !errors.As(err, &lost) || lost.key != "Z" {
+		t.Errorf("reveal Z: %v, want it unreached", err)
 	}
 }
 

@@ -28,6 +28,77 @@ func (q *graphQuery) draws(l link) bool {
 	return q.all || !l.Known || l.Kind == "theorem" || l.Kind == "axiom"
 }
 
+type unreachedError struct {
+	root, key string
+}
+
+func (e *unreachedError) Error() string {
+	return e.root + " does not reach " + e.key
+}
+
+// reveal opens a shortest path from the root to each target. The path keeps to
+// links q draws if one does; failing that, what q would not draw is pinned.
+func (q *graphQuery) reveal(targets []string, links func(key string) ([]link, error)) error {
+	for _, t := range targets {
+		if t == q.root {
+			continue
+		}
+		path, err := q.pathTo(t, links, q.draws)
+		if path == nil && err == nil {
+			path, err = q.pathTo(t, links, func(link) bool { return true })
+		}
+		if err != nil {
+			return err
+		}
+		if path == nil {
+			return &unreachedError{q.root, t}
+		}
+		for _, s := range path {
+			if !q.draws(s.link) {
+				q.pinned[s.Key] = true
+			}
+			q.open[s.from] = true
+		}
+	}
+	return nil
+}
+
+type step struct {
+	from string
+	link
+}
+
+// pathTo returns a shortest path from the root to target, or nil. All but its
+// last link are ones follow accepts.
+func (q *graphQuery) pathTo(target string, links func(key string) ([]link, error), follow func(link) bool) ([]step, error) {
+	via := map[string]*step{q.root: nil}
+	for queue := []string{q.root}; len(queue) > 0; queue = queue[1:] {
+		from := queue[0]
+		ls, err := links(from)
+		if err != nil {
+			return nil, err
+		}
+		for _, l := range ls {
+			if _, seen := via[l.Key]; seen || l.Key != target && !follow(l) {
+				continue
+			}
+			via[l.Key] = &step{from, l}
+			if l.Key == target {
+				var path []step
+				for s := via[target]; s != nil; s = via[s.from] {
+					path = append(path, *s)
+				}
+				slices.Reverse(path)
+				return path, nil
+			}
+			if l.Known {
+				queue = append(queue, l.Key)
+			}
+		}
+	}
+	return nil, nil
+}
+
 type graphNode struct {
 	node
 	Open  bool    `json:"open"`

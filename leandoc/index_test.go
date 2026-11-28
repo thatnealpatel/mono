@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -361,6 +363,131 @@ func TestView(t *testing.T) {
 	for _, want := range []string{"Demo.sealed_twice>Demo.sealed_eq", "Demo.sealed_eq>_private.Demo.Sealed.0.Demo.sealed_aux"} {
 		if !slices.Contains(edges, want) {
 			t.Errorf("edges = %v, want %s among them", edges, want)
+		}
+	}
+}
+
+func TestJump(t *testing.T) {
+	cat := openFixture(t, fixture(t))
+	srv := httptest.NewServer(newViewer(cat).handler())
+	// Close waits for the streams, which end
+	// with the cleanups registered after it.
+	t.Cleanup(srv.Close)
+	const aux = "_private.Demo.Sealed.0.Demo.sealed_aux"
+
+	type event struct {
+		id, name string
+		jump     jump
+	}
+	listen := func(heard string) func() event {
+		t.Helper()
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		req, err := http.NewRequestWithContext(ctx, "GET", srv.URL+"/api/events", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Last-Event-ID", heard)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { resp.Body.Close() })
+		lines := bufio.NewScanner(resp.Body)
+		return func() event {
+			t.Helper()
+			var e event
+			for lines.Scan() && lines.Text() != "" {
+				field, value, _ := strings.Cut(lines.Text(), ": ")
+				switch field {
+				case "id":
+					e.id = value
+				case "event":
+					e.name = value
+				case "data":
+					if err := json.Unmarshal([]byte(value), &e.jump); err != nil {
+						t.Fatalf("event data %q: %v", value, err)
+					}
+				}
+			}
+			if e.id == "" {
+				t.Fatalf("events: stream ended: %v", lines.Err())
+			}
+			return e
+		}
+	}
+	post := func(body string, v any) int {
+		t.Helper()
+		resp, err := http.Post(srv.URL+"/api/jump", "application/json", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			if err := json.NewDecoder(resp.Body).Decode(v); err != nil {
+				t.Fatalf("jump %s: %v", body, err)
+			}
+		}
+		return resp.StatusCode
+	}
+
+	for _, tt := range []struct {
+		name, body string
+		want       int
+	}{
+		{"NotJSON", `root=Demo.sealed_twice`, http.StatusBadRequest},
+		{"UnknownField", `{"root": "Demo.sealed_twice", "pinned": []}`, http.StatusBadRequest},
+		{"UnknownRoot", `{"root": "Demo.nothing"}`, http.StatusNotFound},
+		{"Unreached", `{"root": "Demo.sealed_twice", "reveal": ["Demo.uses_helper"]}`, http.StatusUnprocessableEntity},
+	} {
+		if got := post(tt.body, nil); got != tt.want {
+			t.Errorf("%s: status = %d, want %d", tt.name, got, tt.want)
+		}
+	}
+
+	// The refused jumps were not passed on,
+	// or this page would hear a "last".
+	first := listen("")
+	var res jumped
+	if got, want := post(`{"root": "Demo.sealed_twice", "reveal": ["`+aux+`"]}`, &res), http.StatusOK; got != want {
+		t.Fatalf("jump: status = %d, want %d", got, want)
+	}
+	view := jump{Root: "Demo.sealed_twice", Open: []string{"Demo.sealed_eq", "Demo.sealed_twice"}, Pin: []string{}, Select: aux}
+	if got, want := res.Pages, 1; got != want {
+		t.Errorf("pages = %d, want %d", got, want)
+	}
+	if got, want := *res.View, view; !reflect.DeepEqual(got, want) {
+		t.Errorf("view = %+v, want %+v", got, want)
+	}
+	if got, want := strings.Fields(shape(res.Graph)), "Demo.sealed_aux@2+"; !slices.Contains(got, want) {
+		t.Errorf("nodes = %v, want %s among them", got, want)
+	}
+	heard := first()
+	if got, want := heard, (event{heard.id, "jump", view}); !reflect.DeepEqual(got, want) {
+		t.Errorf("open page heard %+v, want %+v", got, want)
+	}
+	if got, want := listen("")(), (event{heard.id, "last", view}); !reflect.DeepEqual(got, want) {
+		t.Errorf("new page heard %+v, want %+v", got, want)
+	}
+
+	back := listen(heard.id)
+	if got, want := listen("another.1")(), (event{heard.id, "jump", view}); !reflect.DeepEqual(got, want) {
+		t.Errorf("page that missed the jump heard %+v, want %+v", got, want)
+	}
+	res = jumped{}
+	if got, want := post(`{"root": "Demo.uses_helper", "open": ["Demo.uses_helper"], "select": "Demo.nothing"}`, &res), http.StatusOK; got != want {
+		t.Fatalf("second jump: status = %d, want %d", got, want)
+	}
+	if got, want := res.Pages, 4; got != want {
+		t.Errorf("pages = %d, want %d", got, want)
+	}
+	if got, want := res.View.Select, "Demo.uses_helper"; got != want {
+		t.Errorf("select = %q, want %q, the root", got, want)
+	}
+	born, _, _ := strings.Cut(heard.id, ".")
+	for _, next := range []func() event{first, back} {
+		if got, want := next(), (event{born + ".2", "jump", *res.View}); !reflect.DeepEqual(got, want) {
+			t.Errorf("heard %+v, want %+v", got, want)
 		}
 	}
 }

@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"patel.codes/indexing"
 	"patel.codes/render"
@@ -105,17 +106,49 @@ type detail struct {
 	Links     []link        `json:"links"`
 }
 
+// A jump is what a page holds: what
+// /api/graph is asked for, and the
+// selection.
+type jump struct {
+	Root       string   `json:"root"`
+	Open       []string `json:"open"`
+	Pin        []string `json:"pin"`
+	Statements bool     `json:"statements"`
+	All        bool     `json:"all"`
+	Select     string   `json:"select"`
+	Reveal     []string `json:"reveal,omitempty"`
+}
+
+type jumped struct {
+	Pages int    `json:"pages"`
+	View  *jump  `json:"view"`
+	Graph *graph `json:"graph"`
+}
+
 type viewer struct {
-	cat *catalog
+	cat  *catalog
+	born int64 // tells this viewer's event ids from an earlier viewer's
 
 	// The indexes do not change while open,
-	// so links are worked out once.
+	// so these are worked out once.
 	mu    sync.Mutex
+	nodes map[string]node
 	links map[string][]link
+
+	jmu   sync.Mutex
+	seq   int
+	last  *jump
+	pages map[chan struct{}]bool
 }
 
 func newViewer(cat *catalog) *viewer {
-	return &viewer{cat: cat, links: make(map[string][]link)}
+	return &viewer{
+		cat:   cat,
+		born:  time.Now().UnixNano(),
+		nodes: make(map[string]node),
+		links: make(map[string][]link),
+		pages: make(map[chan struct{}]bool),
+	}
 }
 
 func (v *viewer) handler() http.Handler {
@@ -157,19 +190,136 @@ func (v *viewer) handler() http.Handler {
 		g, err := buildGraph(q, nodeOf(root), v.linksOf)
 		writeJSON(w, g, err)
 	})
+	mux.HandleFunc("POST /api/jump", func(w http.ResponseWriter, r *http.Request) {
+		var j jump
+		dec := json.NewDecoder(r.Body)
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&j); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		g, err := v.resolve(&j)
+		if err != nil {
+			writeJSON(w, nil, err)
+			return
+		}
+		writeJSON(w, &jumped{Pages: v.send(&j), View: &j, Graph: g}, nil)
+	})
+	mux.HandleFunc("GET /api/events", v.events)
 	return mux
 }
 
 func writeJSON(w http.ResponseWriter, v any, err error) {
+	var lost *unreachedError
 	switch {
 	case errors.Is(err, errNoDecl):
 		http.Error(w, err.Error(), http.StatusNotFound)
+	case errors.As(err, &lost):
+		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
 	case err != nil:
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 	default:
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(v)
 	}
+}
+
+// resolve lays out the view j asks for and leaves
+// in j what a page is to hold.
+func (v *viewer) resolve(j *jump) (*graph, error) {
+	root, err := v.cat.find(j.Root)
+	if err != nil {
+		return nil, err
+	}
+	q := &graphQuery{
+		root:       j.Root,
+		open:       set(j.Open),
+		pinned:     set(j.Pin),
+		statements: j.Statements,
+		all:        j.All,
+	}
+	if err := q.reveal(j.Reveal, v.linksOf); err != nil {
+		return nil, err
+	}
+	g, err := buildGraph(q, nodeOf(root), v.linksOf)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.ContainsFunc(g.Nodes, func(n graphNode) bool { return n.Key == j.Select }) {
+		j.Select = j.Root
+		if len(j.Reveal) > 0 {
+			j.Select = j.Reveal[0]
+		}
+	}
+	j.Open, j.Pin, j.Reveal = keys(q.open), keys(q.pinned), nil
+	return g, nil
+}
+
+func (v *viewer) send(j *jump) int {
+	v.jmu.Lock()
+	defer v.jmu.Unlock()
+	v.seq++
+	v.last = j
+	for wake := range v.pages {
+		select {
+		case wake <- struct{}{}:
+		default: // already due to look
+		}
+	}
+	return len(v.pages)
+}
+
+// events streams jumps to a page. A page just opened is sent the
+// last jump as "last", to take only if it has no view of its own.
+// A page that lost the stream says what it heard last, and is sent
+// a jump only if it missed one.
+func (v *viewer) events(w http.ResponseWriter, r *http.Request) {
+	wake := make(chan struct{}, 1)
+	v.jmu.Lock()
+	v.pages[wake] = true
+	v.jmu.Unlock()
+	defer func() {
+		v.jmu.Lock()
+		delete(v.pages, wake)
+		v.jmu.Unlock()
+	}()
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	flush := http.NewResponseController(w).Flush
+	heard := r.Header.Get("Last-Event-ID")
+	name := "last"
+	if heard != "" {
+		name = "jump"
+	}
+	for {
+		v.jmu.Lock()
+		id, j := strconv.FormatInt(v.born, 36)+"."+strconv.Itoa(v.seq), v.last
+		v.jmu.Unlock()
+		if j != nil && id != heard {
+			data, _ := json.Marshal(j)
+			fmt.Fprintf(w, "id: %s\nevent: %s\ndata: %s\n\n", id, name, data)
+			heard = id
+		}
+		name = "jump"
+		if flush() != nil {
+			return
+		}
+		select {
+		case <-wake:
+		case <-r.Context().Done():
+			return
+		}
+	}
+}
+
+func keys(m map[string]bool) []string {
+	ks := make([]string, 0, len(m))
+	for k := range m {
+		ks = append(ks, k)
+	}
+	slices.Sort(ks)
+	return ks
 }
 
 func set(keys []string) map[string]bool {
@@ -241,6 +391,30 @@ func (v *viewer) pick(q string) ([]node, error) {
 	return nodes, nil
 }
 
+func (v *viewer) node(key string) (node, error) {
+	v.mu.Lock()
+	n, ok := v.nodes[key]
+	v.mu.Unlock()
+	if ok {
+		return n, nil
+	}
+
+	m, err := v.cat.find(key)
+	switch {
+	case errors.Is(err, errNoDecl):
+		n = node{Key: key, Name: key}
+	case err != nil:
+		return node{}, err
+	default:
+		n = nodeOf(m)
+	}
+
+	v.mu.Lock()
+	v.nodes[key] = n
+	v.mu.Unlock()
+	return n, nil
+}
+
 func (v *viewer) linksOf(key string) ([]link, error) {
 	v.mu.Lock()
 	links, ok := v.links[key]
@@ -258,13 +432,9 @@ func (v *viewer) linksOf(key string) ([]link, error) {
 	for _, e := range edges {
 		i, ok := at[e.To]
 		if !ok {
-			n := node{Key: e.To, Name: e.To}
-			switch m, err := v.cat.find(e.To); {
-			case errors.Is(err, errNoDecl):
-			case err != nil:
+			n, err := v.node(e.To)
+			if err != nil {
 				return nil, err
-			default:
-				n = nodeOf(m)
 			}
 			i = len(links)
 			at[e.To] = i
