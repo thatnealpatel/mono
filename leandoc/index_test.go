@@ -192,6 +192,11 @@ func TestLookup(t *testing.T) {
 				"public theorem sealed_twice : sealed + sealed = 14 := by\n" +
 				"  rw [sealed_eq]",
 		}},
+		{"GeneratedInOtherModule", indexing.Match{
+			Name: "Demo.second.eq_def",
+			Kind: "theorem", Signature: "Demo.second.eq_def : Demo.second = Demo.first + 1",
+			File: "Src/Demo/Unfold.lean",
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

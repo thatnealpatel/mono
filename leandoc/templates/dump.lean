@@ -58,12 +58,15 @@ def names (s : NameSet) : Json :=
   .arr (s.toArray.qsort Name.lt |>.map fun n => .str n.toString)
 
 /-- The source lines of `n`, or of the nearest enclosing
-name that has any. Generated declarations such as
-`Foo.mk.injEq` have none of their own. -/
-partial def linesOf (n : Name) : MetaM (Nat × Nat) := do
+name in module `mod` that has any. Generated declarations
+such as `Foo.mk.injEq` have none of their own, and Lean
+makes some, such as `Foo.eq_def`, in whichever module
+first needs them. -/
+partial def linesOf (mod : Option ModuleIdx) (n : Name) : MetaM (Nat × Nat) := do
+  if ((← getEnv).getModuleIdxFor? n).any (some · != mod) then return (0, 0)
   match ← findDeclarationRanges? n with
   | some r => return (r.range.pos.line, r.range.endPos.line)
-  | none => if n.isAtomic then return (0, 0) else linesOf n.getPrefix
+  | none => if n.isAtomic then return (0, 0) else linesOf mod n.getPrefix
 
 def record (mod : Name) (n : Name) (ci : ConstantInfo) : MetaM Json := do
   let env ← getEnv
@@ -71,7 +74,7 @@ def record (mod : Name) (n : Name) (ci : ConstantInfo) : MetaM Json := do
       pure ((← PrettyPrinter.ppSignature n).fmt.pretty 100)
     catch _ => pure n.toString
   let doc := (← findDocString? env n).getD ""
-  let (line, endLine) ← linesOf n
+  let (line, endLine) ← linesOf (env.getModuleIdxFor? n) n
   let value := ci.value? (allowOpaque := true)
   return .mkObj [
     ("name", .str (privateToUserName n).toString),
