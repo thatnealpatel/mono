@@ -132,7 +132,6 @@ flags:
 
 environment:
   LEANDOC_CACHE_DIR   index cache location (default: ~/.cache/leandoc)
-  LEANDOC_JOBS        indexing processes (default: half the processors)
 `)
 }
 

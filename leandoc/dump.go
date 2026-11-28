@@ -45,17 +45,6 @@ type decl struct {
 // printing.
 const shardModules = 250
 
-// A dump process holds a few gigabytes
-// when it imports something the size of
-// Mathlib, so the default leaves half
-// the processors idle.
-func dumpJobs() int {
-	if n, err := strconv.Atoi(os.Getenv("LEANDOC_JOBS")); err == nil && n > 0 {
-		return n
-	}
-	return max(1, runtime.NumCPU()/2)
-}
-
 type dumpTask struct {
 	mods          []string
 	shard, shards int
@@ -85,7 +74,11 @@ func dump(ctx context.Context, root string, mods []string, emit func(decl) error
 		}
 		groups[lib] = append(groups[lib], m)
 	}
-	jobs := dumpJobs()
+	// A dump process holds a few gigabytes
+	// when it imports something the size
+	// of Mathlib, so half the processors
+	// stay idle.
+	jobs := max(1, runtime.NumCPU()/2)
 	var tasks []dumpTask
 	for _, lib := range order {
 		tasks = append(tasks, shardTasks(groups[lib], jobs)...)
