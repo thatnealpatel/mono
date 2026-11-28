@@ -221,10 +221,6 @@ func (cat *catalog) lookup(name string) (*indexing.Envelope, error) {
 	if len(out.Matches) > 0 {
 		out.Mode = "exact"
 		out.Candidates = nil
-		for i := range out.Matches {
-			m := &out.Matches[i]
-			m.Body = cat.body(m.File, m.Line, m.EndLine)
-		}
 	}
 	return out, nil
 }

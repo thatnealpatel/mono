@@ -207,6 +207,20 @@ func TestLookup(t *testing.T) {
 		}
 	})
 
+	t.Run("Refs", func(t *testing.T) {
+		var buf bytes.Buffer
+		if err := run(&buf, cat, "Demo.uses_helper", false); err != nil {
+			t.Fatal(err)
+		}
+		var env struct{ Matches []exactMatch }
+		if err := json.Unmarshal(buf.Bytes(), &env); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := env.Matches[0].ProofRefs, []string{"Nat", "_private.Demo.Basic.0.Demo.helper"}; !slices.Equal(got, want) {
+			t.Errorf("proof_refs = %v, want %v\n%s", got, want, buf.String())
+		}
+	})
+
 	t.Run("Miss", func(t *testing.T) {
 		env := query(t, cat, "second", false)
 		if got, want := env.Mode, "miss"; got != want {

@@ -91,6 +91,12 @@ A single whitespace-free token is an exact lookup.
 Anything else is a ranked search. Search results are
 never truncated; pipe through jq.
 
+An exact match lists the keys its proof and its
+statement mention as proof_refs and type_refs, each
+a query to pass back unchanged. "unresolved": true
+means the proof was not loaded, so proof_refs says
+nothing.
+
 Statements, docs, and locations come from the
 compiled modules, so only what lake build has
 built is found. The first query after a build
@@ -150,5 +156,35 @@ func run(w io.Writer, cat *catalog, query string, verbose bool) error {
 	if err != nil {
 		return err
 	}
-	return json.NewEncoder(w).Encode(env)
+	if env.Mode != "exact" {
+		return json.NewEncoder(w).Encode(env)
+	}
+	matches := make([]exactMatch, len(env.Matches))
+	for i, m := range env.Matches {
+		x := &matches[i]
+		x.Match = m
+		x.Body = cat.body(m.File, m.Line, m.EndLine)
+		edges, err := cat.edges(nodeOf(m).Key)
+		if err != nil {
+			return err
+		}
+		for _, e := range edges {
+			switch e.Kind {
+			case edgeValue:
+				x.ProofRefs = append(x.ProofRefs, e.To)
+			case edgeType:
+				x.TypeRefs = append(x.TypeRefs, e.To)
+			}
+		}
+	}
+	return json.NewEncoder(w).Encode(struct {
+		Mode    string       `json:"mode"`
+		Matches []exactMatch `json:"matches"`
+	}{env.Mode, matches})
+}
+
+type exactMatch struct {
+	indexing.Match
+	ProofRefs []string `json:"proof_refs,omitempty"`
+	TypeRefs  []string `json:"type_refs,omitempty"`
 }
