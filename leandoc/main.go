@@ -16,41 +16,53 @@ import (
 )
 
 func main() {
-	if len(os.Args) < 2 || os.Args[1] == "-h" || os.Args[1] == "-help" {
-		usage()
+	os.Exit(cli(os.Args[1:], os.Stdout, os.Stderr))
+}
+
+func cli(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		usage(stderr)
+		return 2
+	}
+	switch args[0] {
+	case "help", "-h", "--help":
+		usage(stderr)
+		return 0
 	}
 
 	var verbose bool
-	args := os.Args[1:]
 	if args[0] == "-v" {
 		verbose = true
 		args = args[1:]
 		if len(args) == 0 {
-			usage()
+			usage(stderr)
+			return 2
 		}
 	}
 	query := strings.Join(args, " ")
 
 	root, err := projectRoot()
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "leandoc: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "leandoc: %v\n", err)
+		return 1
 	}
 	ix, err := openIndex(root)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "leandoc: index: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "leandoc: index: %v\n", err)
+		return 1
 	}
 	defer ix.Close()
 
-	if err := run(os.Stdout, ix, root, query, verbose); err != nil {
-		fmt.Fprintf(os.Stderr, "leandoc: %v\n", err)
-		os.Exit(1)
+	if err := run(stdout, ix, root, query, verbose); err != nil {
+		fmt.Fprintf(stderr, "leandoc: %v\n", err)
+		return 1
 	}
+	return 0
 }
 
-func usage() {
-	fmt.Fprintf(os.Stderr, `usage: leandoc [-v] <query...>
+func usage(w io.Writer) {
+	fmt.Fprint(w, `usage: leandoc [-v] <query...>
+       leandoc help
 
 Exact-name lookup and BM25 search over the Lean
 sources in .lake/packages/ and the toolchain of the
@@ -72,7 +84,6 @@ environment:
   LEANDOC_ROOT        project root (default: nearest parent with lean-toolchain)
   LEANDOC_CACHE_DIR   index cache location (default: ~/.cache/leandoc)
 `)
-	os.Exit(0)
 }
 
 // openIndex opens the index for the project, building
