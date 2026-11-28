@@ -458,15 +458,10 @@ func (ix *Index) candidates(final string) ([]string, error) {
 	return out, rows.Err()
 }
 
-// Search ranks declarations by BM25 against the query
-// terms. Results carry a docstring snippet rather than
-// the full docstring; use Lookup for the full record.
-func (ix *Index) Search(query string) (*Envelope, error) {
-	return ix.SearchN(query, -1)
-}
-
-// SearchN is Search bounded to the n best matches. A negative n
-// means no bound.
+// SearchN ranks declarations by BM25 against the query terms and
+// returns the n best, or all of them if n is negative. Results
+// carry a docstring snippet rather than the full docstring; use
+// Lookup for the full record.
 func (ix *Index) SearchN(query string, n int) (*Envelope, error) {
 	env := &Envelope{Mode: "search", Matches: []Match{}}
 	terms := ix.tok.Tokenize(query)

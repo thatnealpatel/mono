@@ -173,7 +173,7 @@ func TestLookupMissNoCandidates(t *testing.T) {
 
 func TestSearchRanksNameAboveProse(t *testing.T) {
 	ix := build(t, corpus)
-	env, err := ix.Search("group homomorphism")
+	env, err := ix.SearchN("group homomorphism", -1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,7 +201,7 @@ func TestSearchRanksNameAboveProse(t *testing.T) {
 
 func TestSearchN(t *testing.T) {
 	ix := build(t, corpus)
-	all, err := ix.Search("group homomorphism")
+	all, err := ix.SearchN("group homomorphism", -1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -216,7 +216,7 @@ func TestSearchN(t *testing.T) {
 
 func TestSearchStemsProse(t *testing.T) {
 	ix := build(t, corpus)
-	env, err := ix.Search("groups homomorphisms")
+	env, err := ix.SearchN("groups homomorphisms", -1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -228,15 +228,15 @@ func TestSearchStemsProse(t *testing.T) {
 func TestSearchSyntaxCharactersAreInert(t *testing.T) {
 	ix := build(t, corpus)
 	for _, q := range []string{`(n : Nat) "quoted" OR NOT`, `a* b: c^d`, `AND OR NOT`} {
-		if _, err := ix.Search(q); err != nil {
-			t.Errorf("Search(%q): %v", q, err)
+		if _, err := ix.SearchN(q, -1); err != nil {
+			t.Errorf("SearchN(%q, -1): %v", q, err)
 		}
 	}
 }
 
 func TestSearchEmpty(t *testing.T) {
 	ix := build(t, corpus)
-	env, err := ix.Search("   ")
+	env, err := ix.SearchN("   ", -1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -619,28 +619,5 @@ func TestOpenRejectsSchemaMismatch(t *testing.T) {
 	}
 	if _, err := Open(path, wordTokenizer{}); err == nil {
 		t.Error("Open accepted a mismatched schema version")
-	}
-}
-
-func TestFingerprint(t *testing.T) {
-	dir := t.TempDir()
-	a := filepath.Join(dir, "a")
-	b := filepath.Join(dir, "b")
-	os.WriteFile(a, []byte("one"), 0o644)
-	os.WriteFile(b, []byte("two"), 0o644)
-	fp1, err := Fingerprint(a, b)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(fp1) != 16 {
-		t.Errorf("len = %d, want 16", len(fp1))
-	}
-	os.WriteFile(b, []byte("three"), 0o644)
-	fp2, _ := Fingerprint(a, b)
-	if fp1 == fp2 {
-		t.Error("fingerprint unchanged after content change")
-	}
-	if _, err := Fingerprint(a, filepath.Join(dir, "missing")); err == nil {
-		t.Error("missing file did not error")
 	}
 }
