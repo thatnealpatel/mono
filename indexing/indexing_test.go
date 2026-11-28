@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -19,7 +20,7 @@ func (wordTokenizer) Tokenize(text string) []string {
 	return out
 }
 
-func build(t *testing.T, recs []Record, names map[string]string) *Index {
+func build(t *testing.T, recs []Record) *Index {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "index.db")
 	b, err := Create(path, wordTokenizer{})
@@ -30,11 +31,6 @@ func build(t *testing.T, recs []Record, names map[string]string) *Index {
 	for _, r := range recs {
 		if err := b.Add(r); err != nil {
 			t.Fatalf("Add %s: %v", r.Name, err)
-		}
-	}
-	for n, f := range names {
-		if err := b.AddName(n, f); err != nil {
-			t.Fatalf("AddName %s: %v", n, err)
 		}
 	}
 	if err := b.Close(); err != nil {
@@ -53,22 +49,28 @@ func build(t *testing.T, recs []Record, names map[string]string) *Index {
 
 var corpus = []Record{
 	{Name: "Nat.add_comm", Kind: "theorem", Signature: "theorem Nat.add_comm (n m : Nat) : n + m = m + n",
-		Docstring: "Addition of natural numbers is commutative.", File: "Init/Nat.lean", Line: 4},
+		Docstring: "Addition of natural numbers is commutative.", File: "Init/Nat.lean", Line: 4,
+		Edges: []Edge{
+			{To: "Nat", Kind: "type"},
+			{To: "Nat.succ_add", Kind: "value"},
+			{To: "Nat", Kind: "value"},
+			{To: "Nat.succ_add", Kind: "value"},
+		}},
 	{Name: "Nat.add_comm", Kind: "lemma", File: "Other/Nat.lean", Line: 9},
 	{Name: "Group.Hom", Kind: "structure", Signature: "structure Group.Hom (G H : Type)",
 		Docstring: "A homomorphism between two groups.", File: "Alg/Hom.lean", Line: 1},
 	{Name: "Ring.map", Kind: "def", Signature: "def Ring.map",
 		Docstring: "Maps a ring along a group homomorphism of its additive group. Long prose follows here.",
 		File:      "Alg/Ring.lean", Line: 2},
-}
-
-var generated = map[string]string{
-	"Fin.sum_univ":   "Mathlib/Fin.lean",
-	"Extra.add_comm": "Mathlib/Extra.lean",
+	{Name: "Extra.add_comm", Kind: "theorem", File: "Mathlib/Extra.lean", Line: 3},
+	{Name: "Ring.aux", Key: "_private.Alg.Ring.0.Ring.aux", Kind: "theorem", File: "Alg/Ring.lean", Line: 7,
+		Unresolved: true},
+	{Name: "Ring.aux", Key: "_private.Alg.Field.0.Ring.aux", Kind: "theorem", File: "Alg/Field.lean", Line: 5, EndLine: 6,
+		Edges: []Edge{{To: "_private.Alg.Ring.0.Ring.aux", Kind: "value"}}},
 }
 
 func TestLookupExact(t *testing.T) {
-	ix := build(t, corpus, generated)
+	ix := build(t, corpus)
 	env, err := ix.Lookup("Nat.add_comm")
 	if err != nil {
 		t.Fatal(err)
@@ -88,23 +90,60 @@ func TestLookupExact(t *testing.T) {
 	}
 }
 
-func TestLookupGenerated(t *testing.T) {
-	ix := build(t, corpus, generated)
-	env, err := ix.Lookup("Fin.sum_univ")
-	if err != nil {
-		t.Fatal(err)
+func TestLookupKey(t *testing.T) {
+	ix := build(t, corpus)
+	ring := Match{Name: "Ring.aux", Kind: "theorem", File: "Alg/Ring.lean", Line: 7,
+		Key: "_private.Alg.Ring.0.Ring.aux", Unresolved: true}
+	field := Match{Name: "Ring.aux", Kind: "theorem", File: "Alg/Field.lean", Line: 5, EndLine: 6,
+		Key: "_private.Alg.Field.0.Ring.aux"}
+	tests := []struct {
+		name string
+		want []Match
+	}{
+		{"Ring.aux", []Match{ring, field}},
+		{"_private.Alg.Field.0.Ring.aux", []Match{field}},
+		{"Extra.add_comm", []Match{{Name: "Extra.add_comm", Kind: "theorem", File: "Mathlib/Extra.lean", Line: 3}}},
 	}
-	if env.Mode != "exact" || len(env.Matches) != 1 {
-		t.Fatalf("env = %+v", env)
+	for _, tt := range tests {
+		env, err := ix.Lookup(tt.name)
+		if err != nil {
+			t.Fatalf("Lookup(%q): %v", tt.name, err)
+		}
+		if got, want := env.Matches, tt.want; !slices.Equal(got, want) {
+			t.Errorf("Lookup(%q) = %+v, want %+v", tt.name, got, want)
+		}
 	}
-	m := env.Matches[0]
-	if m.Kind != "generated" || m.File != "Mathlib/Fin.lean" || m.Line != 0 || m.Signature != "" {
-		t.Errorf("unexpected match: %+v", m)
+}
+
+func TestEdges(t *testing.T) {
+	ix := build(t, corpus)
+	tests := []struct {
+		key  string
+		want []Edge
+	}{
+		{"Nat.add_comm", []Edge{
+			{To: "Nat", Kind: "type"},
+			{To: "Nat", Kind: "value"},
+			{To: "Nat.succ_add", Kind: "value"},
+		}},
+		{"_private.Alg.Field.0.Ring.aux", []Edge{
+			{To: "_private.Alg.Ring.0.Ring.aux", Kind: "value"},
+		}},
+		{"Ring.aux", nil},
+	}
+	for _, tt := range tests {
+		got, err := ix.Edges(tt.key)
+		if err != nil {
+			t.Fatalf("Edges(%q): %v", tt.key, err)
+		}
+		if !slices.Equal(got, tt.want) {
+			t.Errorf("Edges(%q) = %v, want %v", tt.key, got, tt.want)
+		}
 	}
 }
 
 func TestLookupMiss(t *testing.T) {
-	ix := build(t, corpus, generated)
+	ix := build(t, corpus)
 	env, err := ix.Lookup("Bogus.Add_Comm")
 	if err != nil {
 		t.Fatal(err)
@@ -115,35 +154,14 @@ func TestLookupMiss(t *testing.T) {
 	if env.Matches == nil || len(env.Matches) != 0 {
 		t.Errorf("matches = %#v, want empty non-nil", env.Matches)
 	}
-	want := []string{"Nat.add_comm", "Extra.add_comm"}
+	want := []string{"Extra.add_comm", "Nat.add_comm"}
 	if strings.Join(env.Candidates, ",") != strings.Join(want, ",") {
 		t.Errorf("candidates = %v, want %v", env.Candidates, want)
 	}
 }
 
-func TestLookupCandidateOrder(t *testing.T) {
-	recs := []Record{
-		{Name: "Zeta.target", Kind: "def"},
-		{Name: "Alpha.target", Kind: "def"},
-	}
-	names := map[string]string{
-		"Zoo.target":   "Zoo.lean",
-		"Beta.target":  "Beta.lean",
-		"Alpha.target": "AlphaGenerated.lean",
-	}
-	ix := build(t, recs, names)
-	env, err := ix.Lookup("Missing.Target")
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := []string{"Alpha.target", "Zeta.target", "Beta.target", "Zoo.target"}
-	if strings.Join(env.Candidates, ",") != strings.Join(want, ",") {
-		t.Errorf("candidates = %v, want declaration-backed then generated-only in lexical order: %v", env.Candidates, want)
-	}
-}
-
 func TestLookupMissNoCandidates(t *testing.T) {
-	ix := build(t, corpus, generated)
+	ix := build(t, corpus)
 	env, err := ix.Lookup("Nothing")
 	if err != nil {
 		t.Fatal(err)
@@ -154,7 +172,7 @@ func TestLookupMissNoCandidates(t *testing.T) {
 }
 
 func TestSearchRanksNameAboveProse(t *testing.T) {
-	ix := build(t, corpus, generated)
+	ix := build(t, corpus)
 	env, err := ix.Search("group homomorphism")
 	if err != nil {
 		t.Fatal(err)
@@ -182,7 +200,7 @@ func TestSearchRanksNameAboveProse(t *testing.T) {
 }
 
 func TestSearchStemsProse(t *testing.T) {
-	ix := build(t, corpus, generated)
+	ix := build(t, corpus)
 	env, err := ix.Search("groups homomorphisms")
 	if err != nil {
 		t.Fatal(err)
@@ -193,7 +211,7 @@ func TestSearchStemsProse(t *testing.T) {
 }
 
 func TestSearchSyntaxCharactersAreInert(t *testing.T) {
-	ix := build(t, corpus, generated)
+	ix := build(t, corpus)
 	for _, q := range []string{`(n : Nat) "quoted" OR NOT`, `a* b: c^d`, `AND OR NOT`} {
 		if _, err := ix.Search(q); err != nil {
 			t.Errorf("Search(%q): %v", q, err)
@@ -202,7 +220,7 @@ func TestSearchSyntaxCharactersAreInert(t *testing.T) {
 }
 
 func TestSearchEmpty(t *testing.T) {
-	ix := build(t, corpus, generated)
+	ix := build(t, corpus)
 	env, err := ix.Search("   ")
 	if err != nil {
 		t.Fatal(err)
@@ -383,11 +401,6 @@ func TestBuilderAbortIdempotent(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
-		{name: "add name", run: func(t *testing.T, b *Builder) {
-			if err := b.AddName("Nat.generated", "Nat.lean"); err != nil {
-				t.Fatal(err)
-			}
-		}},
 	}
 	for _, stage := range stages {
 		t.Run(stage.name, func(t *testing.T) {
@@ -409,9 +422,6 @@ func TestBuilderAbortIdempotent(t *testing.T) {
 			assertAbsent(t, path+".tmp")
 			if err := b.Add(Record{Name: "too.late"}); err == nil {
 				t.Error("Add after Abort succeeded")
-			}
-			if err := b.AddName("too.late", "late.lean"); err == nil {
-				t.Error("AddName after Abort succeeded")
 			}
 			if err := b.Close(); err == nil {
 				t.Error("Close after Abort succeeded")

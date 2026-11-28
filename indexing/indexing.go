@@ -16,7 +16,7 @@ import (
 // SchemaVersion is stored in the
 // database as user_version; Open refuses
 // a mismatch.
-const SchemaVersion = 1
+const SchemaVersion = 2
 
 // Tokenizer splits identifiers and
 // queries into terms. Identifier
@@ -39,6 +39,21 @@ type Record struct {
 	Examples  string
 	File      string
 	Line      int
+	EndLine   int
+
+	// Key names the declaration in edges. It defaults to Name.
+	Key   string
+	Edges []Edge
+
+	// Unresolved reports that Edges may be incomplete.
+	Unresolved bool
+}
+
+// Edge is a reference to the declaration
+// with key To. Callers choose the kinds.
+type Edge struct {
+	To   string
+	Kind string
 }
 
 // Match is one declaration in an Envelope.
@@ -52,7 +67,12 @@ type Match struct {
 	Body      string  `json:"body,omitempty"`
 	File      string  `json:"file,omitempty"`
 	Line      int     `json:"line,omitempty"`
+	EndLine   int     `json:"end_line,omitempty"`
 	Score     float64 `json:"score,omitempty"`
+
+	// Key is set only when it differs from Name.
+	Key        string `json:"key,omitempty"`
+	Unresolved bool   `json:"unresolved,omitempty"`
 }
 
 // Envelope is the JSON result of a query.
@@ -65,20 +85,32 @@ type Envelope struct {
 
 const schema = `
 create table decls(
-	id        integer primary key,
-	name      text not null,
-	qualname  text not null,
-	kind      text not null,
-	signature text not null,
-	docstring text not null,
-	file      text not null,
-	line      integer not null,
-	final     text not null
+	id         integer primary key,
+	name       text not null,
+	qualname   text not null,
+	kind       text not null,
+	signature  text not null,
+	docstring  text not null,
+	file       text not null,
+	line       integer not null,
+	end_line   integer not null,
+	key        text not null,
+	unresolved integer not null,
+	final      text not null
 );
-create table names(
-	name  text primary key,
-	final text not null,
-	file  text not null
+create table targets(
+	id  integer primary key,
+	key text not null
+);
+create table edge_kinds(
+	id   integer primary key,
+	name text not null
+);
+create table edges(
+	src  integer not null,
+	kind integer not null,
+	dst  integer not null,
+	primary key(src, kind, dst)
 ) without rowid;
 create virtual table fts using fts5(
 	name, signature, docstring, examples,
@@ -98,9 +130,12 @@ type Builder struct {
 	tx   *sql.Tx
 	decl *sql.Stmt
 	fts  *sql.Stmt
-	name *sql.Stmt
+	edge *sql.Stmt
 	tok  Tokenizer
 	done bool
+
+	targets map[string]int64
+	kinds   map[string]int64
 }
 
 var errBuilderClosed = errors.New("indexing: builder is closed")
@@ -120,7 +155,11 @@ func Create(path string, tok Tokenizer) (*Builder, error) {
 		}
 		return nil, err
 	}
-	b := &Builder{path: path, tmp: tmp, db: db, tok: tok}
+	b := &Builder{
+		path: path, tmp: tmp, db: db, tok: tok,
+		targets: make(map[string]int64),
+		kinds:   make(map[string]int64),
+	}
 	if _, err := db.Exec(schema); err != nil {
 		return nil, b.fail(err)
 	}
@@ -131,13 +170,13 @@ func Create(path string, tok Tokenizer) (*Builder, error) {
 	if err != nil {
 		return nil, b.fail(err)
 	}
-	b.decl, err = b.tx.Prepare(`insert into decls(name, qualname, kind, signature, docstring, file, line, final)
-		values(?, ?, ?, ?, ?, ?, ?, ?)`)
+	b.decl, err = b.tx.Prepare(`insert into decls(name, qualname, kind, signature, docstring, file, line, end_line, key, unresolved, final)
+		values(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 	if err == nil {
 		b.fts, err = b.tx.Prepare(`insert into fts(rowid, name, signature, docstring, examples) values(?, ?, ?, ?, ?)`)
 	}
 	if err == nil {
-		b.name, err = b.tx.Prepare(`insert or ignore into names(name, final, file) values(?, ?, ?)`)
+		b.edge, err = b.tx.Prepare(`insert or ignore into edges(src, kind, dst) values(?, ?, ?)`)
 	}
 	if err != nil {
 		return nil, b.fail(err)
@@ -145,12 +184,16 @@ func Create(path string, tok Tokenizer) (*Builder, error) {
 	return b, nil
 }
 
-// Add indexes one declaration.
+// Add indexes one declaration and its edges.
 func (b *Builder) Add(r Record) error {
 	if b.done || b.decl == nil || b.fts == nil {
 		return errBuilderClosed
 	}
-	res, err := b.decl.Exec(r.Name, r.Qualname, r.Kind, r.Signature, r.Docstring, r.File, r.Line, final(r.Name))
+	key := r.Key
+	if key == "" {
+		key = r.Name
+	}
+	res, err := b.decl.Exec(r.Name, r.Qualname, r.Kind, r.Signature, r.Docstring, r.File, r.Line, r.EndLine, key, r.Unresolved, final(r.Name))
 	if err != nil {
 		return err
 	}
@@ -158,21 +201,35 @@ func (b *Builder) Add(r Record) error {
 	if err != nil {
 		return err
 	}
-	_, err = b.fts.Exec(id, b.shadow(r.Name), b.shadow(r.Signature), r.Docstring, r.Examples)
-	return err
+	if _, err := b.fts.Exec(id, b.shadow(r.Name), b.shadow(r.Signature), r.Docstring, r.Examples); err != nil {
+		return err
+	}
+	for _, e := range r.Edges {
+		kind, err := b.number(b.kinds, "insert into edge_kinds(id, name) values(?, ?)", e.Kind)
+		if err != nil {
+			return err
+		}
+		dst, err := b.number(b.targets, "insert into targets(id, key) values(?, ?)", e.To)
+		if err != nil {
+			return err
+		}
+		if _, err := b.edge.Exec(id, kind, dst); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-// AddName records a name that exists but has no
-// declaration to index, such as a compiled name
-// with no source.
-//
-// It is served by Lookup only.
-func (b *Builder) AddName(name, file string) error {
-	if b.done || b.name == nil {
-		return errBuilderClosed
+func (b *Builder) number(seen map[string]int64, insert, s string) (int64, error) {
+	if id, ok := seen[s]; ok {
+		return id, nil
 	}
-	_, err := b.name.Exec(name, final(name), file)
-	return err
+	id := int64(len(seen) + 1)
+	if _, err := b.tx.Exec(insert, id, s); err != nil {
+		return 0, err
+	}
+	seen[s] = id
+	return id, nil
 }
 
 // Abort abandons a build. It is safe
@@ -210,7 +267,7 @@ func (b *Builder) Abort() error {
 
 func (b *Builder) closeStatements() error {
 	var errs []error
-	for _, stmt := range []*sql.Stmt{b.decl, b.fts, b.name} {
+	for _, stmt := range []*sql.Stmt{b.decl, b.fts, b.edge} {
 		if stmt != nil {
 			if err := stmt.Close(); err != nil {
 				errs = append(errs, err)
@@ -219,7 +276,7 @@ func (b *Builder) closeStatements() error {
 	}
 	b.decl = nil
 	b.fts = nil
-	b.name = nil
+	b.edge = nil
 	return errors.Join(errs...)
 }
 
@@ -245,7 +302,7 @@ func (b *Builder) Close() error {
 	for _, s := range []string{
 		"create index decls_name on decls(name)",
 		"create index decls_final on decls(final)",
-		"create index names_final on names(final)",
+		"create index decls_key on decls(key)",
 		"insert into fts(fts) values('optimize')",
 	} {
 		if _, err := b.db.Exec(s); err != nil {
@@ -323,13 +380,13 @@ func (ix *Index) Close() error {
 	return ix.db.Close()
 }
 
-// Lookup resolves an exact name. The mode is "exact"
-// when the name is a declaration or a bare name, and
-// "miss" otherwise, with candidates that share the same
-// final dotted component.
+// Lookup resolves an exact name or key. The mode
+// is "exact" when a declaration has it, and "miss"
+// otherwise, with candidates that share the same final
+// dotted component.
 func (ix *Index) Lookup(name string) (*Envelope, error) {
-	rows, err := ix.db.Query(`select name, qualname, kind, signature, docstring, file, line
-		from decls where name = ? order by id`, name)
+	rows, err := ix.db.Query(`select name, qualname, kind, signature, docstring, file, line, end_line, key, unresolved
+		from decls where name = ?1 or key = ?1 order by id`, name)
 	if err != nil {
 		return nil, err
 	}
@@ -337,8 +394,11 @@ func (ix *Index) Lookup(name string) (*Envelope, error) {
 	var matches []Match
 	for rows.Next() {
 		var m Match
-		if err := rows.Scan(&m.Name, &m.Qualname, &m.Kind, &m.Signature, &m.Docstring, &m.File, &m.Line); err != nil {
+		if err := rows.Scan(&m.Name, &m.Qualname, &m.Kind, &m.Signature, &m.Docstring, &m.File, &m.Line, &m.EndLine, &m.Key, &m.Unresolved); err != nil {
 			return nil, err
+		}
+		if m.Key == m.Name {
+			m.Key = ""
 		}
 		matches = append(matches, m)
 	}
@@ -349,16 +409,6 @@ func (ix *Index) Lookup(name string) (*Envelope, error) {
 		return &Envelope{Mode: "exact", Matches: matches}, nil
 	}
 
-	var file string
-	err = ix.db.QueryRow("select file from names where name = ?", name).Scan(&file)
-	if err == nil {
-		m := Match{Name: name, Kind: "generated", File: file}
-		return &Envelope{Mode: "exact", Matches: []Match{m}}, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return nil, err
-	}
-
 	candidates, err := ix.candidates(final(name))
 	if err != nil {
 		return nil, err
@@ -366,12 +416,33 @@ func (ix *Index) Lookup(name string) (*Envelope, error) {
 	return &Envelope{Mode: "miss", Matches: []Match{}, Candidates: candidates}, nil
 }
 
+// Edges returns the edges out of the declarations
+// with the given key, ordered by kind and target.
+func (ix *Index) Edges(key string) ([]Edge, error) {
+	rows, err := ix.db.Query(`select distinct t.key, k.name
+		from decls d
+		join edges e on e.src = d.id
+		join edge_kinds k on k.id = e.kind
+		join targets t on t.id = e.dst
+		where d.key = ? order by k.name, t.key`, key)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Edge
+	for rows.Next() {
+		var e Edge
+		if err := rows.Scan(&e.To, &e.Kind); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
 func (ix *Index) candidates(final string) ([]string, error) {
-	rows, err := ix.db.Query(`select name from (
-		select name, 0 as src from decls where final = ?
-		union all
-		select name, 1 from names where final = ?
-	) group by name order by min(src), name limit 10`, final, final)
+	rows, err := ix.db.Query(`select distinct name from decls
+		where final = ? order by name limit 10`, final)
 	if err != nil {
 		return nil, err
 	}
