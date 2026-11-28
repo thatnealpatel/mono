@@ -7,26 +7,6 @@ import (
 	"testing"
 )
 
-func TestMangleToolchain(t *testing.T) {
-	tests := []struct {
-		name string
-		raw  string
-		want string
-	}{
-		{"Plain", "leanprover/lean4:v4.30.0", "leanprover--lean4---v4.30.0"},
-		{"ReleaseCandidate", "leanprover/lean4:v4.30.0-rc2", "leanprover--lean4---v4.30.0-rc2"},
-		{"Nightly", "leanprover/lean4-nightly:2024-01-01", "leanprover--lean4-nightly---2024-01-01"},
-		{"NoColon", "leanprover/lean4", "leanprover--lean4"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := mangleToolchain(tt.raw); got != tt.want {
-				t.Errorf("got %q, want %q", got, tt.want)
-			}
-		})
-	}
-}
-
 func TestProjectRootEnv(t *testing.T) {
 	t.Setenv("LEANDOC_ROOT", "/explicit/root")
 	root, err := projectRoot()
@@ -64,26 +44,6 @@ func TestProjectRootMissing(t *testing.T) {
 	_, err := projectRoot()
 	if err == nil || !strings.Contains(err.Error(), "LEANDOC_ROOT") {
 		t.Errorf("err = %v, want mention of LEANDOC_ROOT", err)
-	}
-}
-
-func TestToolchainDir(t *testing.T) {
-	root := fakeProject(t)
-	dir, err := toolchainDir(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := filepath.Join(root, ".elan", "toolchains", "leanprover--lean4---v4.30.0-rc2")
-	if dir != want {
-		t.Errorf("got %q, want %q", dir, want)
-	}
-}
-
-func TestToolchainDirMissing(t *testing.T) {
-	root := fakeProject(t)
-	os.WriteFile(filepath.Join(root, "lean-toolchain"), []byte("leanprover/lean4:v9.99.0\n"), 0o644)
-	if _, err := toolchainDir(root); err == nil {
-		t.Fatal("expected error for uninstalled toolchain")
 	}
 }
 

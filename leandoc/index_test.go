@@ -1,0 +1,343 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"patel.codes/indexing"
+)
+
+func fixture(t *testing.T) string {
+	t.Helper()
+	if testing.Short() {
+		t.Skip("builds a Lean project")
+	}
+	pin, err := os.ReadFile("testdata/proj/lean-toolchain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, version, _ := strings.Cut(strings.TrimSpace(string(pin)), ":")
+	// Lake would download a missing toolchain.
+	list, err := exec.Command("elan", "toolchain", "list").Output()
+	if err != nil || !strings.Contains(string(list), version) {
+		t.Skipf("Lean %s is not installed", version)
+	}
+
+	root := realTempDir(t)
+	if err := os.CopyFS(root, os.DirFS("testdata/proj")); err != nil {
+		t.Fatal(err)
+	}
+	lakeBuild(t, root)
+	t.Setenv("LEANDOC_CACHE_DIR", filepath.Join(realTempDir(t), "cache"))
+	return root
+}
+
+func lakeBuild(t *testing.T, root string) {
+	t.Helper()
+	cmd := exec.Command("lake", "build")
+	cmd.Dir = root
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("lake build: %v\n%s", err, out)
+	}
+}
+
+func openFixture(t *testing.T, root string, toolchain ...string) *catalog {
+	t.Helper()
+	cache, err := cacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := readLakeEnv(t.Context(), root, cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all, err := corpora(root, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cat := &catalog{root: root}
+	t.Cleanup(func() { cat.Close() })
+	for _, c := range all {
+		switch c.kind {
+		case "packages":
+			continue
+		case "toolchain":
+			// Indexing all of it takes minutes.
+			c.mods = slices.DeleteFunc(c.mods, func(m module) bool {
+				return !slices.Contains(toolchain, m.name)
+			})
+		}
+		if len(c.mods) == 0 {
+			continue
+		}
+		ix, err := openCorpus(t.Context(), root, cache, env, c, io.Discard)
+		if err != nil {
+			t.Fatalf("%s: %v", c.kind, err)
+		}
+		cat.indexes = append(cat.indexes, ix)
+	}
+	return cat
+}
+
+func query(t *testing.T, cat *catalog, q string, verbose bool) indexing.Envelope {
+	t.Helper()
+	var buf bytes.Buffer
+	if err := run(&buf, cat, q, verbose); err != nil {
+		t.Fatalf("run %q: %v", q, err)
+	}
+	var env indexing.Envelope
+	if err := json.Unmarshal(buf.Bytes(), &env); err != nil {
+		t.Fatalf("unmarshal: %v\n%s", err, buf.String())
+	}
+	if !strings.Contains(buf.String(), `"matches":[`) {
+		t.Errorf("matches must always be an array: %s", buf.String())
+	}
+	return env
+}
+
+func exact(t *testing.T, cat *catalog, name string) indexing.Match {
+	t.Helper()
+	env := query(t, cat, name, false)
+	if env.Mode != "exact" || len(env.Matches) != 1 {
+		t.Fatalf("lookup %s: env = %+v, want one exact match", name, env)
+	}
+	return env.Matches[0]
+}
+
+func TestLookup(t *testing.T) {
+	cat := openFixture(t, fixture(t), "Init.Prelude", "Init.Data.Nat.Basic")
+	const basic = "Src/Demo/Basic.lean"
+
+	tests := []struct {
+		name string
+		want indexing.Match
+	}{
+		{"AfterSection", indexing.Match{
+			Name: "Demo.second",
+			Kind: "def", Signature: "Demo.second : Nat",
+			File: basic, Line: 12, EndLine: 12,
+			Body: "def second : Nat := first + 1",
+		}},
+		{"BeforeCommand", indexing.Match{
+			Name: "Demo.exampleFlag",
+			Kind: "def", Signature: "Demo.exampleFlag : Bool",
+			File: basic, Line: 14, EndLine: 14,
+			Body: "def exampleFlag := false",
+		}},
+		{"Attribute", indexing.Match{
+			Name: "Demo.second_eq",
+			Kind: "theorem", Signature: "Demo.second_eq : Demo.second = 2",
+			File: basic, Line: 17, EndLine: 17,
+			Body: "@[simp] theorem second_eq : second = 2 := rfl",
+		}},
+		{"AnonymousInstance", indexing.Match{
+			Name: "Demo.instInhabitedFinOfNatNat_demo",
+			Kind: "instance", Signature: "Demo.instInhabitedFinOfNatNat_demo : Inhabited (Fin 3)",
+			File: basic, Line: 19, EndLine: 19,
+			Body: "instance : Inhabited (Fin 3) := ⟨0⟩",
+		}},
+		{"EquationClauses", indexing.Match{
+			Name: "Demo.zero_add'",
+			Kind: "theorem", Signature: "Demo.zero_add' (n : Nat) : 0 + n = n",
+			Docstring: "Addition with zero on the left, by cases.",
+			File:      basic, Line: 21, EndLine: 24,
+			Body: "/-- Addition with zero on the left, by cases. -/\n" +
+				"theorem zero_add' : ∀ n : Nat, 0 + n = n\n" +
+				"  | 0 => rfl\n" +
+				"  | n + 1 => congrArg Nat.succ (zero_add' n)",
+		}},
+		{"Private", indexing.Match{
+			Name: "Demo.helper",
+			Kind: "theorem", Signature: "Demo.helper (n : Nat) : n + 0 = n",
+			Key:  "_private.Demo.Basic.0.Demo.helper",
+			File: basic, Line: 26, EndLine: 26,
+			Body: "private theorem helper (n : Nat) : n + 0 = n := rfl",
+		}},
+		{"Axiom", indexing.Match{
+			Name: "Demo.postulate",
+			Kind: "axiom", Signature: "Demo.postulate : Demo.first = 1",
+			File: basic, Line: 31, EndLine: 31,
+			Body: "axiom postulate : first = 1",
+		}},
+		{"OtherModule", indexing.Match{
+			Name: "Demo.sealed_twice",
+			Kind: "theorem", Signature: "Demo.sealed_twice : Demo.sealed + Demo.sealed = 14",
+			Docstring: "Uses a theorem from another module.",
+			File:      "Src/Demo/Use.lean", Line: 7, EndLine: 9,
+			Body: "/-- Uses a theorem from another module. -/\n" +
+				"public theorem sealed_twice : sealed + sealed = 14 := by\n" +
+				"  rw [sealed_eq]",
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got, want := exact(t, cat, tt.want.Name), tt.want; got != want {
+				t.Errorf("lookup %s = %+v, want %+v", want.Name, got, want)
+			}
+		})
+	}
+
+	t.Run("ByKey", func(t *testing.T) {
+		if got, want := exact(t, cat, "_private.Demo.Basic.0.Demo.helper").Name, "Demo.helper"; got != want {
+			t.Errorf("name = %q, want %q", got, want)
+		}
+	})
+
+	t.Run("Miss", func(t *testing.T) {
+		env := query(t, cat, "second", false)
+		if got, want := env.Mode, "miss"; got != want {
+			t.Errorf("mode = %q, want %q", got, want)
+		}
+		if got, want := env.Candidates, []string{"Demo.second"}; !slices.Equal(got, want) {
+			t.Errorf("candidates = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("Toolchain", func(t *testing.T) {
+		if got := exact(t, cat, "Nat"); got.Kind != "inductive" || !strings.HasSuffix(got.File, "src/lean/Init/Prelude.lean") {
+			t.Errorf("Nat = %+v, want the inductive type in Init/Prelude.lean", got)
+		}
+		m := exact(t, cat, "Nat.add_comm")
+		if got, want := m.Signature, "Nat.add_comm (n m : Nat) : n + m = m + n"; got != want {
+			t.Errorf("signature = %q, want %q", got, want)
+		}
+		if !strings.HasPrefix(m.Body, "protected theorem add_comm") || !strings.Contains(m.Body, "\n  | ") {
+			t.Errorf("body = %q, want the theorem with its equation clauses", m.Body)
+		}
+	})
+}
+
+func TestSearch(t *testing.T) {
+	cat := openFixture(t, fixture(t))
+
+	env := query(t, cat, "theorem from another module", false)
+	if env.Mode != "search" || len(env.Matches) == 0 {
+		t.Fatalf("env = %+v, want search matches", env)
+	}
+	if m := env.Matches[0]; m.Name != "Demo.sealed_twice" || m.Score != 0 || m.Body != "" {
+		t.Errorf("first match = %+v, want Demo.sealed_twice without score or body", m)
+	}
+
+	env = query(t, cat, "theorem from another module", true)
+	if env.Matches[0].Score <= 0 {
+		t.Errorf("score = %v, want positive", env.Matches[0].Score)
+	}
+}
+
+func TestEdges(t *testing.T) {
+	cat := openFixture(t, fixture(t))
+	const helper = "_private.Demo.Basic.0.Demo.helper"
+
+	tests := []struct {
+		key  string
+		kind string
+		want []string
+	}{
+		{"Demo.uses_helper", edgeValue, []string{"Nat", helper}},
+		{"Demo.sealed_eq", edgeValue, []string{"_private.Demo.Sealed.0.Demo.sealed_aux"}},
+		{"Demo.sealed_eq", edgeType, []string{"Demo.sealed", "Eq", "Nat", "OfNat.ofNat", "instOfNatNat"}},
+		{"Demo.first_pos", edgeValue, []string{"Nat.one_pos"}},
+		{"Demo.postulate", edgeValue, nil},
+		{helper, edgeType, []string{"Eq", "HAdd.hAdd", "Nat", "OfNat.ofNat", "instAddNat", "instHAdd", "instOfNatNat"}},
+	}
+	for _, tt := range tests {
+		edges, err := cat.edges(tt.key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got []string
+		for _, e := range edges {
+			if e.Kind == tt.kind {
+				got = append(got, e.To)
+			}
+		}
+		if !slices.Equal(got, tt.want) {
+			t.Errorf("%s edges of %s = %v, want %v", tt.kind, tt.key, got, tt.want)
+		}
+	}
+
+	for _, name := range []string{"Demo.sealed_twice", "Demo.postulate"} {
+		if exact(t, cat, name).Unresolved {
+			t.Errorf("%s is unresolved", name)
+		}
+	}
+}
+
+func TestRebuild(t *testing.T) {
+	root := fixture(t)
+	cache, err := cacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	indexes := func() []string {
+		t.Helper()
+		paths, err := filepath.Glob(filepath.Join(cache, "project-*.db"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return paths
+	}
+
+	openFixture(t, root).Close()
+	first := indexes()
+	if len(first) != 1 {
+		t.Fatalf("indexes = %v, want one", first)
+	}
+	built, err := os.Stat(first[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	openFixture(t, root).Close()
+	if again, err := os.Stat(first[0]); err != nil || !again.ModTime().Equal(built.ModTime()) {
+		t.Errorf("index was rebuilt for an unchanged build: %v, %v", again, err)
+	}
+
+	src := filepath.Join(root, "Src", "Demo", "Sealed.lean")
+	f, err := os.OpenFile(src, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString("\npublic def Demo.added : Nat := 3\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	cat := openFixture(t, root)
+	if env := query(t, cat, "Demo.added", false); env.Mode != "miss" {
+		t.Errorf("unbuilt declaration: env = %+v, want a miss", env)
+	}
+	cat.Close()
+
+	lakeBuild(t, root)
+	cat = openFixture(t, root)
+	if got := exact(t, cat, "Demo.added"); got.Line != 13 {
+		t.Errorf("Demo.added = %+v, want line 13", got)
+	}
+	if second := indexes(); len(second) != 1 || second[0] == first[0] {
+		t.Errorf("indexes = %v, want one that replaced %v", second, first)
+	}
+	cat.Close()
+
+	// Moving a module's lines changes only its server hash.
+	data, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(src, append([]byte("\n"), data...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lakeBuild(t, root)
+	if got, want := exact(t, openFixture(t, root), "Demo.added").Line, 14; got != want {
+		t.Errorf("Demo.added is at line %d after its lines moved, want %d", got, want)
+	}
+}

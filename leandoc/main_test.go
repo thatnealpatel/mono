@@ -22,7 +22,7 @@ func TestCLIUsage(t *testing.T) {
 			t.Chdir(realTempDir(t))
 
 			var stdout, stderr bytes.Buffer
-			if got, want := cli(tt.args, &stdout, &stderr), tt.want; got != want {
+			if got, want := cli(t.Context(), tt.args, &stdout, &stderr), tt.want; got != want {
 				t.Errorf("status = %d, want %d", got, want)
 			}
 			if !strings.HasPrefix(stderr.String(), "usage: leandoc") {
@@ -40,7 +40,7 @@ func TestCLIQueryNotHelp(t *testing.T) {
 	t.Chdir(realTempDir(t))
 
 	var stdout, stderr bytes.Buffer
-	if got, want := cli([]string{"-help"}, &stdout, &stderr), 1; got != want {
+	if got, want := cli(t.Context(), []string{"-help"}, &stdout, &stderr), 1; got != want {
 		t.Errorf("status = %d, want %d", got, want)
 	}
 	if !strings.Contains(stderr.String(), "no lean-toolchain") {

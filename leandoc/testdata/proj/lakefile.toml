@@ -1,0 +1,10 @@
+name = "fixture"
+defaultTargets = ["Fixture"]
+
+# The sources sit outside the package root and no
+# module imports all the others, as in a project
+# leandoc must not assume the default layout of.
+[[lean_lib]]
+name = "Fixture"
+srcDir = "Src"
+globs = ["Demo.+"]

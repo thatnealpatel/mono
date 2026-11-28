@@ -1,0 +1,113 @@
+/-
+dump.lean writes one JSON object per declaration of
+the modules listed in its argument file, one module
+name per line. leandoc runs it with the project's own
+toolchain, through `lake env lean --run`, so the
+records describe the build that is on disk.
+
+The other two arguments split the work: of `shards`
+processes given the same modules, each writes the
+declarations whose name hashes to its own `shard`.
+
+It reads the elaborated environment, never source.
+Proof terms need the private module data, so every
+listed module is imported with `import all`.
+-/
+import Lean
+open Lean Meta
+
+/-- An auxiliary declaration is one Lean generated on
+behalf of another, such as `foo._proof_1` or
+`foo.match_1`. They get no record of their own; what
+they mention is charged to whoever mentions them. -/
+def isAux (n : Name) : Bool :=
+  (privateToUserName n).isInternalDetail
+
+/-- The constants `e` mentions, looking through
+auxiliary declarations. -/
+partial def refsOf (env : Environment) (self : Name) (e : Expr) : NameSet :=
+  go e.getUsedConstants.toList {} {}
+where
+  go (todo : List Name) (seen out : NameSet) : NameSet :=
+    match todo with
+    | [] => out
+    | c :: todo =>
+      if seen.contains c || c == self then go todo seen out
+      else if !isAux c then go todo (seen.insert c) (out.insert c)
+      else match env.find? c with
+        | none => go todo (seen.insert c) out
+        | some ci =>
+          let more := ci.type.getUsedConstants.toList ++
+            ((ci.value? (allowOpaque := true)).map (·.getUsedConstants.toList)).getD []
+          go (more ++ todo) (seen.insert c) out
+
+def kindOf (env : Environment) (n : Name) : ConstantInfo → String
+  | .thmInfo _ => "theorem"
+  | .axiomInfo _ => "axiom"
+  | .opaqueInfo _ => "opaque"
+  | .quotInfo _ => "quot"
+  | .ctorInfo _ => "constructor"
+  | .recInfo _ => "recursor"
+  | .inductInfo _ =>
+    if isClass env n then "class"
+    else if isStructure env n then "structure"
+    else "inductive"
+  | .defnInfo _ => if isInstanceCore env n then "instance" else "def"
+
+def names (s : NameSet) : Json :=
+  .arr (s.toArray.qsort Name.lt |>.map fun n => .str n.toString)
+
+/-- The source lines of `n`, or of the nearest enclosing
+name that has any. Generated declarations such as
+`Foo.mk.injEq` have none of their own. -/
+partial def linesOf (n : Name) : MetaM (Nat × Nat) := do
+  match ← findDeclarationRanges? n with
+  | some r => return (r.range.pos.line, r.range.endPos.line)
+  | none => if n.isAtomic then return (0, 0) else linesOf n.getPrefix
+
+def record (mod : Name) (n : Name) (ci : ConstantInfo) : MetaM Json := do
+  let env ← getEnv
+  let sig ← try
+      pure ((← PrettyPrinter.ppSignature n).fmt.pretty 100)
+    catch _ => pure n.toString
+  let doc := (← findDocString? env n).getD ""
+  let (line, endLine) ← linesOf n
+  let value := ci.value? (allowOpaque := true)
+  return .mkObj [
+    ("name", .str (privateToUserName n).toString),
+    ("key", .str n.toString),
+    ("kind", .str (kindOf env n ci)),
+    ("module", .str mod.toString),
+    ("statement", .str sig),
+    ("doc", .str doc),
+    ("line", .num line),
+    ("endLine", .num endLine),
+    ("hasValue", .bool value.isSome),
+    ("typeRefs", names (refsOf env n ci.type)),
+    ("valueRefs", names ((value.map (refsOf env n)).getD {}))]
+
+unsafe def main (args : List String) : IO UInt32 := do
+  let usage := "usage: dump.lean <module-list-file> <shard> <shards>"
+  let [listFile, shard, shards] := args | IO.eprintln usage; return 2
+  let (some shard, some shards) := (shard.toNat?, shards.toNat?) | IO.eprintln usage; return 2
+  if shards == 0 then IO.eprintln usage; return 2
+  let mods := (← IO.FS.lines listFile).filterMap fun l =>
+    let l := l.trimAscii
+    if l.isEmpty then none else some l.toName
+  enableInitializersExecution
+  initSearchPath (← findSysroot)
+  let env ← importModules (mods.map fun m => { module := m, importAll := true }) {}
+    (loadExts := true) (level := .private)
+  let wanted : NameSet := mods.foldl (·.insert ·) {}
+  let out ← IO.getStdout
+  let ctx : Core.Context := { fileName := "<leandoc>", fileMap := default, maxHeartbeats := 0 }
+  let act : MetaM Unit := do
+    for (n, ci) in env.constants.toList do
+      if isAux n || n.hash.toNat % shards != shard then continue
+      let some idx := env.getModuleIdxFor? n | continue
+      let mod := env.header.moduleNames[idx.toNat]!
+      unless wanted.contains mod do continue
+      out.putStrLn (← record mod n ci).compress
+  let _ ← act.run'.toIO ctx { env }
+  out.flush
+  return 0

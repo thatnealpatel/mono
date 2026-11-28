@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
 )
 
 // projectRoot returns the Lean project
@@ -31,38 +30,6 @@ func projectRoot() (string, error) {
 		}
 		dir = parent
 	}
-}
-
-func packagesDir(root string) string {
-	return filepath.Join(root, ".lake", "packages")
-}
-
-func mangleToolchain(raw string) string {
-	s := strings.ReplaceAll(raw, "/", "--")
-	return strings.ReplaceAll(s, ":", "---")
-}
-
-// toolchainDir derives the elan toolchain
-// directory from the project's lean-toolchain
-// file.
-func toolchainDir(root string) (string, error) {
-	data, err := os.ReadFile(filepath.Join(root, "lean-toolchain"))
-	if err != nil {
-		return "", err
-	}
-	raw := strings.TrimSpace(string(data))
-	if raw == "" {
-		return "", fmt.Errorf("lean-toolchain is empty")
-	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return "", err
-	}
-	dir := filepath.Join(home, ".elan", "toolchains", mangleToolchain(raw))
-	if _, err := os.Stat(dir); err != nil {
-		return "", err
-	}
-	return dir, nil
 }
 
 func cacheDir() (string, error) {
