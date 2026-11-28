@@ -11,6 +11,8 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -98,8 +100,6 @@ func openCorpus(ctx context.Context, root, cache string, env *lakeEnv, c *corpus
 
 func buildCorpus(ctx context.Context, root, path string, env *lakeEnv, c *corpus, stderr io.Writer) error {
 	start := time.Now()
-	fmt.Fprintf(stderr, "leandoc: indexing %d %s modules\n", len(c.mods), c.kind)
-
 	b, err := indexing.Create(path, LeanTokenizer{})
 	if err != nil {
 		return err
@@ -111,24 +111,59 @@ func buildCorpus(ctx context.Context, root, path string, env *lakeEnv, c *corpus
 		names[i] = m.name
 	}
 	files := make(map[string]string)
-	n := 0
+	var n atomic.Int64
+	stop := spin(stderr, func() string {
+		return fmt.Sprintf("leandoc: indexing %d %s modules: %d declarations in %s",
+			len(c.mods), c.kind, n.Load(), time.Since(start).Round(time.Second))
+	})
 	err = dump(ctx, root, names, func(d decl) error {
 		file, ok := files[d.Module]
 		if !ok {
 			file = env.sourceOf(root, d.Module)
 			files[d.Module] = file
 		}
-		n++
+		n.Add(1)
 		return b.Add(d.record(file))
 	})
+	if err == nil {
+		err = b.Close()
+	}
+	stop()
 	if err != nil {
 		return err
 	}
-	if err := b.Close(); err != nil {
-		return err
-	}
-	fmt.Fprintf(stderr, "leandoc: indexed %d declarations in %s\n", n, time.Since(start).Round(time.Second))
+	fmt.Fprintf(stderr, "leandoc: indexed %d declarations of %d %s modules in %s\n",
+		n.Load(), len(c.mods), c.kind, time.Since(start).Round(time.Second))
 	return nil
+}
+
+func spin(stderr io.Writer, status func() string) (stop func()) {
+	f, ok := stderr.(*os.File)
+	if !ok {
+		return func() {}
+	}
+	if fi, err := f.Stat(); err != nil || fi.Mode()&os.ModeCharDevice == 0 {
+		return func() {}
+	}
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		tick := time.NewTicker(100 * time.Millisecond)
+		defer tick.Stop()
+		for i := 0; ; i++ {
+			fmt.Fprintf(f, "\r%c %s", `|/-\`[i%4], status())
+			select {
+			case <-done:
+				fmt.Fprint(f, "\r\033[K")
+				return
+			case <-tick.C:
+			}
+		}
+	})
+	return func() {
+		close(done)
+		wg.Wait()
+	}
 }
 
 // A value edge says the proof or

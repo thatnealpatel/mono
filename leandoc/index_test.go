@@ -582,3 +582,18 @@ func TestDocHTML(t *testing.T) {
 		t.Errorf("docHTML(%q) = %q, want %q", doc, got, want)
 	}
 }
+
+func TestSpinFile(t *testing.T) {
+	f, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	spin(f, func() string { return "frame" })()
+	data, err := os.ReadFile(f.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := string(data), ""; got != want {
+		t.Errorf("stderr = %q, want %q", got, want)
+	}
+}
