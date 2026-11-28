@@ -40,8 +40,8 @@ func openCatalog(ctx context.Context, root string, stderr io.Writer) (*catalog, 
 	cat := &catalog{root: root}
 	for _, c := range all {
 		if len(c.mods) == 0 {
-			if c.kind != "toolchain" {
-				fmt.Fprintf(stderr, "leandoc: no built modules for the %s; run `lake build`\n", c.kind)
+			if c.kind == "project" {
+				fmt.Fprintln(stderr, "leandoc: no built modules for the project; run `lake build`")
 			}
 			continue
 		}
