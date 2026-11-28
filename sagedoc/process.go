@@ -20,7 +20,7 @@ import (
 
 const diagnosticLimit = 32 << 10
 
-//go:embed extract.py
+//go:embed templates/extract.py
 var extractorScript []byte
 
 type recordAdder interface {

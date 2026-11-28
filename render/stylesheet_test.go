@@ -9,7 +9,7 @@ import (
 )
 
 func TestStylesheet(t *testing.T) {
-	fixed, err := os.ReadFile("markdown.css")
+	fixed, err := os.ReadFile("templates/markdown.css")
 	if err != nil {
 		t.Fatal(err)
 	}

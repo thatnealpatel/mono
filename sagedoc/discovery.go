@@ -15,7 +15,7 @@ import (
 	"strings"
 )
 
-//go:embed discover.py
+//go:embed templates/discover.py
 var discoveryScript []byte
 
 type distributionRecord struct {

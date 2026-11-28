@@ -5,7 +5,7 @@ import (
 	"html/template"
 )
 
-//go:embed markdown.css
+//go:embed templates/markdown.css
 var stylesheet string
 
 // Stylesheet returns the fixed, trusted
