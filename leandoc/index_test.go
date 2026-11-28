@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -270,6 +273,98 @@ func TestEdges(t *testing.T) {
 	}
 }
 
+func TestViewPage(t *testing.T) {
+	rec := httptest.NewRecorder()
+	newViewer(nil).handler().ServeHTTP(rec, httptest.NewRequest("GET", "/", nil))
+	if got, want := rec.Code, http.StatusOK; got != want {
+		t.Errorf("status = %d, want %d: %s", got, want, rec.Body)
+	}
+}
+
+func TestView(t *testing.T) {
+	cat := openFixture(t, fixture(t))
+	srv := httptest.NewServer(newViewer(cat).handler())
+	defer srv.Close()
+	get := func(path string, v any) int {
+		t.Helper()
+		resp, err := http.Get(srv.URL + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusOK {
+			if err := json.NewDecoder(resp.Body).Decode(v); err != nil {
+				t.Fatalf("%s: %v", path, err)
+			}
+		}
+		return resp.StatusCode
+	}
+	const helper = "_private.Demo.Basic.0.Demo.helper"
+
+	for _, path := range []string{"/api/decl?key=Demo.nothing", "/api/graph?root=Demo.nothing"} {
+		if got, want := get(path, nil), http.StatusNotFound; got != want {
+			t.Errorf("%s: status = %d, want %d", path, got, want)
+		}
+	}
+
+	for _, tt := range []struct {
+		q    string
+		want node
+	}{
+		{"helper", node{Key: helper, Name: "Demo.helper", Kind: "theorem", Known: true}},
+		{"theorem+from+another+module", node{Key: "Demo.sealed_twice", Name: "Demo.sealed_twice", Kind: "theorem", Known: true}},
+	} {
+		var offers []node
+		get("/api/search?q="+tt.q, &offers)
+		if len(offers) == 0 || offers[0] != tt.want {
+			t.Errorf("search %s = %+v, want %+v first", tt.q, offers, tt.want)
+		}
+	}
+
+	var d detail
+	get("/api/decl?key=Demo.uses_helper", &d)
+	// The catalog leaves out the toolchain,
+	// so Nat is in no index.
+	for _, want := range []link{
+		{node: node{Key: helper, Name: "Demo.helper", Kind: "theorem", Known: true}, Proof: true},
+		{node: node{Key: "Nat", Name: "Nat"}, Proof: true, Statement: true},
+	} {
+		if !slices.Contains(d.Links, want) {
+			t.Errorf("links = %+v, want %+v among them", d.Links, want)
+		}
+	}
+	d.Links = nil
+	want := detail{
+		node:      node{Key: "Demo.uses_helper", Name: "Demo.uses_helper", Kind: "theorem", Known: true},
+		Statement: "Demo.uses_helper (n : Nat) : n + 0 = n",
+		Body:      "theorem uses_helper (n : Nat) : n + 0 = n :=\n  helper n",
+		File:      "Src/Demo/Basic.lean",
+		Line:      28,
+	}
+	if !reflect.DeepEqual(d, want) {
+		t.Errorf("detail = %+v, want %+v", d, want)
+	}
+	var documented struct{ Doc string }
+	get("/api/decl?key=Demo.zero_add'", &documented)
+	if got, want := strings.TrimSpace(documented.Doc), "<p>Addition with zero on the left, by cases.</p>"; got != want {
+		t.Errorf("doc = %q, want %q", got, want)
+	}
+
+	var g graph
+	get("/api/graph?root=Demo.sealed_twice&open=Demo.sealed_twice&open=Demo.sealed_eq", &g)
+	nodes, edges := strings.Fields(shape(&g)), strings.Fields(edgesOf(&g))
+	for _, want := range []string{"Demo.sealed_twice@0-", "Demo.sealed_eq@1-", "Demo.sealed_aux@2+", "Eq.mpr@1"} {
+		if !slices.Contains(nodes, want) {
+			t.Errorf("nodes = %v, want %s among them", nodes, want)
+		}
+	}
+	for _, want := range []string{"Demo.sealed_twice>Demo.sealed_eq", "Demo.sealed_eq>_private.Demo.Sealed.0.Demo.sealed_aux"} {
+		if !slices.Contains(edges, want) {
+			t.Errorf("edges = %v, want %s among them", edges, want)
+		}
+	}
+}
+
 func TestRebuild(t *testing.T) {
 	root := fixture(t)
 	cache, err := cacheDir()
@@ -339,5 +434,12 @@ func TestRebuild(t *testing.T) {
 	lakeBuild(t, root)
 	if got, want := exact(t, openFixture(t, root), "Demo.added").Line, 14; got != want {
 		t.Errorf("Demo.added is at line %d after its lines moved, want %d", got, want)
+	}
+}
+
+func TestDocHTML(t *testing.T) {
+	const doc = "A sum <b> $\\sum (i=0}^{q} y_i$"
+	if got, want := string(docHTML(doc)), `<pre>A sum &lt;b&gt; $\sum (i=0}^{q} y_i$</pre>`; got != want {
+		t.Errorf("docHTML(%q) = %q, want %q", doc, got, want)
 	}
 }

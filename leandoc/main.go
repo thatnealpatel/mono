@@ -32,6 +32,8 @@ func cli(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case "help", "-h", "--help":
 		usage(stderr)
 		return 0
+	case "view":
+		return view(ctx, args[1:], stderr)
 	}
 
 	var verbose bool
@@ -66,6 +68,7 @@ func cli(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 func usage(w io.Writer) {
 	fmt.Fprint(w, `usage: leandoc [-v] <query...>
+       leandoc view [-addr ADDRESS] [-port PORT]
        leandoc help
 
 Exact-name lookup and BM25 search over the built
@@ -82,13 +85,20 @@ built is found. The first query after a build
 indexes what changed; indexing a dependency the
 size of Mathlib takes a few minutes.
 
+leandoc view serves a page that draws what a proof
+uses: pick a theorem, see the declarations its proof
+term mentions, and expand any of them in place.
+
 examples:
 	leandoc Nat.add_comm
 	leandoc List.map
 	leandoc group homomorphism
+	leandoc view -port 9001
 
 flags:
-  -v   include BM25 score in output
+  -v      include BM25 score in output
+  -addr   address view listens on (default: 127.0.0.1)
+  -port   port view listens on (default: 8000)
 
 environment:
   LEANDOC_ROOT        project root (default: nearest parent with lean-toolchain)

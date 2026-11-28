@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>leandoc view</title>
+<style>
+{{.Stylesheet}}
+{{template "view.css"}}
+</style>
+
+<header>
+  <div id="search">
+    <input id="q" type="search" autocomplete="off" spellcheck="false"
+      placeholder="Pick a theorem by name, or describe it  ( / )">
+    <ul id="results"></ul>
+  </div>
+  <label title="Also draw what each statement mentions, dashed"><input id="statements" type="checkbox"> statements</label>
+  <label title="Draw definitions, instances, and types too, not only theorems and axioms"><input id="all" type="checkbox"> all kinds</label>
+  <button id="home" title="Bring the root back into view">recenter</button>
+  <span id="status"></span>
+  <span id="legend">solid: proof uses · dashed: statement mentions · ?: proof unavailable · tint: namespace · hold Ctrl or ⌘: magnify</span>
+</header>
+
+<svg id="canvas">
+  <defs>
+    <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0,0 L8,4 L0,8 z" fill="context-stroke"/>
+    </marker>
+    <clipPath id="lens-hole"><rect x="-390" y="-261" width="780" height="522" rx="6"/></clipPath>
+  </defs>
+  <text id="measure" x="0" y="-100"></text>
+  <g id="graph"><g id="cycles"></g><g id="edges"></g><g id="nodes"></g><g id="ghosts"></g></g>
+  <g id="lens">
+    <rect class="back" x="-390" y="-261" width="780" height="522" rx="6"/>
+    <g clip-path="url(#lens-hole)"><use id="lens-view" href="#graph"/></g>
+    <rect class="rim" x="-390" y="-261" width="780" height="522" rx="6"/>
+  </g>
+</svg>
+
+<div id="card"></div>
+
+<aside id="panel"></aside>
+
+<script>
+{{.Script}}
+</script>
+</html>
