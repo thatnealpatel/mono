@@ -462,23 +462,33 @@ func (ix *Index) candidates(final string) ([]string, error) {
 // terms. Results carry a docstring snippet rather than
 // the full docstring; use Lookup for the full record.
 func (ix *Index) Search(query string) (*Envelope, error) {
+	return ix.SearchN(query, -1)
+}
+
+// SearchN is Search bounded to the n best matches. A negative n
+// means no bound.
+func (ix *Index) SearchN(query string, n int) (*Envelope, error) {
 	env := &Envelope{Mode: "search", Matches: []Match{}}
 	terms := ix.tok.Tokenize(query)
 	if len(terms) == 0 {
 		return env, nil
 	}
 	rows, err := ix.db.Query(`select d.name, d.qualname, d.kind, d.signature, d.file, d.line,
-			snippet(fts, 2, '', '', '…', 16), -rank
+			d.end_line, d.key, d.unresolved, snippet(fts, 2, '', '', '…', 16), -rank
 		from fts join decls d on d.id = fts.rowid
-		where fts match ? order by rank`, matchExpr(terms))
+		where fts match ? order by rank limit ?`, matchExpr(terms), n)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var m Match
-		if err := rows.Scan(&m.Name, &m.Qualname, &m.Kind, &m.Signature, &m.File, &m.Line, &m.Snippet, &m.Score); err != nil {
+		if err := rows.Scan(&m.Name, &m.Qualname, &m.Kind, &m.Signature, &m.File, &m.Line,
+			&m.EndLine, &m.Key, &m.Unresolved, &m.Snippet, &m.Score); err != nil {
 			return nil, err
+		}
+		if m.Key == m.Name {
+			m.Key = ""
 		}
 		env.Matches = append(env.Matches, m)
 	}

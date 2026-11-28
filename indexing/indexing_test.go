@@ -199,6 +199,21 @@ func TestSearchRanksNameAboveProse(t *testing.T) {
 	}
 }
 
+func TestSearchN(t *testing.T) {
+	ix := build(t, corpus)
+	all, err := ix.Search("group homomorphism")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := ix.SearchN("group homomorphism", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := env.Matches, all.Matches[:1]; !slices.Equal(got, want) {
+		t.Errorf("matches = %+v, want %+v", got, want)
+	}
+}
+
 func TestSearchStemsProse(t *testing.T) {
 	ix := build(t, corpus)
 	env, err := ix.Search("groups homomorphisms")
