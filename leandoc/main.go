@@ -1,6 +1,6 @@
 // Package main implements leandoc, an exact-name
 // and BM25 search tool over the declarations of
-// the enclosing Lean project, its packages, and
+// a Lean project, its packages, and
 // its toolchain, as the project's build has them.
 package main
 
@@ -24,6 +24,17 @@ func main() {
 }
 
 func cli(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "-C" {
+		if len(args) == 1 {
+			usage(stderr)
+			return 2
+		}
+		if err := os.Chdir(args[1]); err != nil {
+			fmt.Fprintf(stderr, "leandoc: %v\n", err)
+			return 1
+		}
+		args = args[2:]
+	}
 	if len(args) == 0 {
 		usage(stderr)
 		return 2
@@ -67,13 +78,14 @@ func cli(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 }
 
 func usage(w io.Writer) {
-	fmt.Fprint(w, `usage: leandoc [-v] <query...>
-       leandoc view [-addr ADDRESS] [-port PORT]
+	fmt.Fprint(w, `usage: leandoc [-C DIR] [-v] <query...>
+       leandoc [-C DIR] view [-addr ADDRESS] [-port PORT]
        leandoc help
 
 Exact-name lookup and BM25 search over the built
-declarations of the enclosing Lean project, its
+declarations of a Lean project, its
 packages, and its toolchain, as a JSON envelope.
+The project is the working directory, or DIR.
 
 A single whitespace-free token is an exact lookup.
 Anything else is a ranked search. Search results are
@@ -107,12 +119,12 @@ examples:
 	curl -d '{"root": "Nat.add_comm", "reveal": ["Nat.succ_add"]}' localhost:8000/api/jump
 
 flags:
+  -C      project root, given first (default: working directory)
   -v      include BM25 score in output
   -addr   address view listens on (default: 127.0.0.1)
   -port   port view listens on (default: 8000)
 
 environment:
-  LEANDOC_ROOT        project root (default: nearest parent with lean-toolchain)
   LEANDOC_CACHE_DIR   index cache location (default: ~/.cache/leandoc)
   LEANDOC_JOBS        indexing processes (default: half the processors)
 `)

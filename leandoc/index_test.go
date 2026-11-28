@@ -44,6 +44,18 @@ func fixture(t *testing.T) string {
 	return root
 }
 
+// realTempDir resolves symlinks so that
+// paths compare equal with the ones
+// lake reports.
+func realTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func lakeBuild(t *testing.T, root string) {
 	t.Helper()
 	cmd := exec.Command("lake", "build")

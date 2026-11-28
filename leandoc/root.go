@@ -6,30 +6,15 @@ import (
 	"path/filepath"
 )
 
-// projectRoot returns the Lean project
-// root: LEANDOC_ROOT if set, otherwise
-// the nearest ancestor of the working
-// directory containing a lean-toolchain
-// file.
 func projectRoot() (string, error) {
-	if root := os.Getenv("LEANDOC_ROOT"); root != "" {
-		return root, nil
-	}
 	dir, err := os.Getwd()
 	if err != nil {
 		return "", err
 	}
-	start := dir
-	for {
-		if _, err := os.Stat(filepath.Join(dir, "lean-toolchain")); err == nil {
-			return dir, nil
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			return "", fmt.Errorf("no lean-toolchain in %s or any parent; set LEANDOC_ROOT", start)
-		}
-		dir = parent
+	if _, err := os.Stat(filepath.Join(dir, "lean-toolchain")); err != nil {
+		return "", fmt.Errorf("no lean-toolchain in %s; use -C to name the project root", dir)
 	}
+	return dir, nil
 }
 
 func cacheDir() (string, error) {
