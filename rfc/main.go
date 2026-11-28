@@ -23,6 +23,10 @@ var httpClient = &http.Client{Timeout: 30 * time.Second}
 func main() {
 	log.SetFlags(0)
 
+	if help(os.Args[1:], os.Stderr) {
+		return
+	}
+
 	dir := os.Getenv("RFC_CACHE_DIR")
 	if dir == "" {
 		base, err := os.UserCacheDir()
@@ -33,11 +37,7 @@ func main() {
 	}
 
 	fs := flag.NewFlagSet("rfc", flag.ExitOnError)
-	fs.Usage = func() {
-		fmt.Fprintf(os.Stdout, "usage: rfc [<number>]\n\n")
-		fmt.Fprintf(os.Stdout, "  (no args)     list downloaded RFCs\n")
-		fmt.Fprintf(os.Stdout, "  <number>      print RFC text (downloads if needed)\n")
-	}
+	fs.Usage = func() { fmt.Fprint(os.Stderr, usage) }
 	if err := fs.Parse(os.Args[1:]); err != nil {
 		log.Fatal(err)
 	}
@@ -58,8 +58,29 @@ func main() {
 		}
 	default:
 		fs.Usage()
-		os.Exit(1)
+		os.Exit(2)
 	}
+}
+
+const usage = `usage: rfc [<number>]
+       rfc help
+
+  (no args)     list downloaded RFCs
+  <number>      print RFC text (downloads if needed)
+`
+
+// help reports whether args ask for usage,
+// printing it to w if they do.
+func help(args []string, w io.Writer) bool {
+	if len(args) == 0 {
+		return false
+	}
+	switch args[0] {
+	case "help", "-h", "--help":
+		fmt.Fprint(w, usage)
+		return true
+	}
+	return false
 }
 
 func rfcList(dir string) error {

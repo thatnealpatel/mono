@@ -31,34 +31,37 @@ var (
 )
 
 func main() {
+	if help(os.Args[1:], os.Stderr) {
+		return
+	}
 	if len(os.Args) < 2 {
-		fmt.Fprint(os.Stdout, usage)
-		os.Exit(0)
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
 	}
 
 	var err error
 	switch os.Args[1] {
 	case "show":
 		if len(os.Args) < 3 {
-			fmt.Fprint(os.Stdout, usage)
-			os.Exit(0)
+			fmt.Fprint(os.Stderr, usage)
+			os.Exit(2)
 		}
 		err = run("show", os.Args[2])
 	case "search":
 		if len(os.Args) < 3 {
-			fmt.Fprint(os.Stdout, usage)
-			os.Exit(0)
+			fmt.Fprint(os.Stderr, usage)
+			os.Exit(2)
 		}
 		err = run("search", strings.Join(os.Args[2:], " "))
 	case "match":
 		if len(os.Args) < 3 {
-			fmt.Fprint(os.Stdout, usage)
-			os.Exit(0)
+			fmt.Fprint(os.Stderr, usage)
+			os.Exit(2)
 		}
 		err = run("match", strings.Join(os.Args[2:], " "))
 	default:
-		fmt.Fprint(os.Stdout, usage)
-		os.Exit(0)
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
 	}
 
 	if err != nil {
@@ -72,7 +75,22 @@ const usage = `usage: oeis <command> [args]
   show <AXXXXXX>     sequence entry as JSON
   search <query>     search sequence names
   match <1,2,3,...>  find sequences containing terms
+  help               print this usage
 `
+
+// help reports whether args ask for usage,
+// printing it to w if they do.
+func help(args []string, w io.Writer) bool {
+	if len(args) == 0 {
+		return false
+	}
+	switch args[0] {
+	case "help", "-h", "--help":
+		fmt.Fprint(w, usage)
+		return true
+	}
+	return false
+}
 
 func run(subcommand, query string) error {
 	if host := os.Getenv("RETRIEVAL_HOST"); host != "" {

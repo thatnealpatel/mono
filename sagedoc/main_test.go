@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"patel.codes/indexing"
@@ -123,4 +124,32 @@ func runQueryJSON(t *testing.T, index *indexing.Index, query string, verbose boo
 		t.Fatalf("decode %q: %v", output.String(), err)
 	}
 	return value
+}
+
+func TestCLIUsage(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		want int
+	}{
+		{"Help", []string{"help"}, 0},
+		{"Short", []string{"-h"}, 0},
+		{"Long", []string{"--help"}, 0},
+		{"NoArgs", nil, 2},
+		{"VerboseOnly", []string{"-v"}, 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if got, want := cli(t.Context(), tt.args, &stdout, &stderr), tt.want; got != want {
+				t.Errorf("status = %d, want %d", got, want)
+			}
+			if !strings.HasPrefix(stderr.String(), "usage: sagedoc") {
+				t.Errorf("stderr = %q, want usage", stderr.String())
+			}
+			if stdout.Len() != 0 {
+				t.Errorf("stdout = %q, want empty", stdout.String())
+			}
+		})
+	}
 }

@@ -23,7 +23,12 @@ func main() {
 }
 
 func cli(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	if len(args) == 0 || args[0] == "-h" || args[0] == "-help" || args[0] == "--help" {
+	if len(args) == 0 {
+		usage(stderr)
+		return 2
+	}
+	switch args[0] {
+	case "help", "-h", "--help":
 		usage(stderr)
 		return 0
 	}
@@ -34,7 +39,7 @@ func cli(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		args = args[1:]
 		if len(args) == 0 {
 			usage(stderr)
-			return 0
+			return 2
 		}
 	}
 	query := strings.Join(args, " ")
@@ -74,6 +79,7 @@ func cli(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 
 func usage(writer io.Writer) {
 	fmt.Fprint(writer, `usage: sagedoc [-v] <query...>
+       sagedoc help
 
 Exact-name lookup and BM25 search over the documented public namespace
 exported by sage.all, returned as a JSON envelope.

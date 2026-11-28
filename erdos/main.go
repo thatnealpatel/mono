@@ -37,6 +37,14 @@ var httpClient = &http.Client{Timeout: 30 * time.Second}
 func main() {
 	log.SetFlags(0)
 
+	if help(os.Args[1:], os.Stderr) {
+		return
+	}
+	if len(os.Args) < 2 {
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
+	}
+
 	erdosCacheDir = os.Getenv("ERDOS_CACHE_DIR")
 	if erdosCacheDir == "" {
 		base, err := os.UserCacheDir()
@@ -54,31 +62,24 @@ func main() {
 	}
 
 	var err error
-	if len(os.Args) < 2 {
-		fmt.Fprint(os.Stdout, usage)
-		os.Exit(0)
-	}
-
 	switch os.Args[1] {
 	case "list":
 		err = cmdList()
 	case "search":
 		if len(os.Args) < 3 {
-			fmt.Fprintln(os.Stdout, "usage: erdos search <query>")
-			os.Exit(0)
+			fmt.Fprintln(os.Stderr, "usage: erdos search <query>")
+			os.Exit(2)
 		}
 		err = cmdSearch(strings.Join(os.Args[2:], " "))
 	case "fetch":
 		if len(os.Args) < 3 {
-			fmt.Fprintln(os.Stdout, "usage: erdos fetch <N>")
-			os.Exit(0)
+			fmt.Fprintln(os.Stderr, "usage: erdos fetch <N>")
+			os.Exit(2)
 		}
 		err = cmdFetch(os.Args[2])
-	case "-h":
-		fmt.Fprint(os.Stdout, usage)
 	default:
-		fmt.Fprint(os.Stdout, usage)
-		os.Exit(0)
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
 	}
 
 	if err != nil {
@@ -98,7 +99,22 @@ const usage = `usage: erdos <command> [args]
   list              all problems as JSON
   search <query>    BM25 search over comments+tags
   fetch <N>         fetch problem and comments from erdosproblems.com
+  help              print this usage
 `
+
+// help reports whether args ask for usage,
+// printing it to w if they do.
+func help(args []string, w io.Writer) bool {
+	if len(args) == 0 {
+		return false
+	}
+	switch args[0] {
+	case "help", "-h", "--help":
+		fmt.Fprint(w, usage)
+		return true
+	}
+	return false
+}
 
 func cmdList() error {
 	if host := os.Getenv("RETRIEVAL_HOST"); host != "" {

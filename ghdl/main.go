@@ -23,6 +23,11 @@ var (
 )
 
 func main() {
+	if help(os.Args[1:], os.Stderr) {
+		return
+	}
+	flag.Usage = func() { fmt.Fprint(os.Stderr, usage) }
+
 	var ghpat string
 	flag.StringVar(&ghpat, "ghpat", "", "GitHub personal access token")
 	flag.Parse()
@@ -41,7 +46,8 @@ func main() {
 
 	args := flag.Args()
 	if len(args) == 0 {
-		log.Fatal("usage: ghdl <owner/repo> | rate")
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
 	}
 
 	var err error
@@ -64,6 +70,31 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
+}
+
+const usage = `usage: ghdl [-ghpat <token>] <owner/repo>
+       ghdl [-ghpat <token>] rate
+       ghdl help
+
+  <owner/repo>   download the issues of a repository
+  rate           print the API rate limit
+
+flags:
+  -ghpat   GitHub personal access token (default: $GITHUB_TOKEN)
+`
+
+// help reports whether args ask for usage,
+// printing it to w if they do.
+func help(args []string, w io.Writer) bool {
+	if len(args) == 0 {
+		return false
+	}
+	switch args[0] {
+	case "help", "-h", "--help":
+		fmt.Fprint(w, usage)
+		return true
+	}
+	return false
 }
 
 var client *http.Client

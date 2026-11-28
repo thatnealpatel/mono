@@ -57,6 +57,10 @@ var (
 func main() {
 	log.SetFlags(0)
 	log.SetPrefix("gocmt: ")
+	if help(os.Args[1:], os.Stderr) {
+		return
+	}
+	flag.Usage = func() { fmt.Fprint(os.Stderr, usage) }
 	flag.Parse()
 
 	if flag.NArg() == 0 {
@@ -80,6 +84,32 @@ func main() {
 		}
 	}
 	os.Exit(status)
+}
+
+const usage = `usage: gocmt [-l] [-w] [-d] [<path>...]
+       gocmt help
+
+Reformats the comments of the Go files at each path,
+or of standard input when no path is given.
+
+flags:
+  -l   list files whose formatting differs
+  -w   write result to (source) file instead of stdout
+  -d   display diffs instead of rewriting files
+`
+
+// help reports whether args ask for usage,
+// printing it to w if they do.
+func help(args []string, w io.Writer) bool {
+	if len(args) == 0 {
+		return false
+	}
+	switch args[0] {
+	case "help", "-h", "--help":
+		fmt.Fprint(w, usage)
+		return true
+	}
+	return false
 }
 
 func visit(path string) error {

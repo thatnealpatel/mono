@@ -16,9 +16,12 @@ import (
 )
 
 func main() {
+	if help(os.Args[1:], os.Stderr) {
+		return
+	}
 	if len(os.Args) < 2 {
-		fmt.Fprint(os.Stdout, usage)
-		os.Exit(0)
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
 	}
 
 	var err error
@@ -31,8 +34,8 @@ func main() {
 		err = wikiBuild()
 	case "article", "links", "search":
 		if len(os.Args) < 3 {
-			fmt.Fprint(os.Stdout, usage)
-			os.Exit(0)
+			fmt.Fprint(os.Stderr, usage)
+			os.Exit(2)
 		}
 		query := strings.Join(os.Args[2:], " ")
 		if host := os.Getenv("RETRIEVAL_HOST"); host != "" {
@@ -41,8 +44,8 @@ func main() {
 			err = wikiLocal(os.Args[1], query)
 		}
 	default:
-		fmt.Fprint(os.Stdout, usage)
-		os.Exit(0)
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "goof-wiki: %v\n", err)
@@ -56,7 +59,22 @@ const usage = `usage: wiki <command> [args]
   article <title>    article text as markdown
   links <title>      outgoing links
   search <query>     search titles
+  help               print this usage
 `
+
+// help reports whether args ask for usage,
+// printing it to w if they do.
+func help(args []string, w io.Writer) bool {
+	if len(args) == 0 {
+		return false
+	}
+	switch args[0] {
+	case "help", "-h", "--help":
+		fmt.Fprint(w, usage)
+		return true
+	}
+	return false
+}
 
 func wikiCacheDir() string {
 	if d := os.Getenv("WIKI_CACHE_DIR"); d != "" {

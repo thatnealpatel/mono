@@ -40,6 +40,10 @@ var (
 func main() {
 	log.SetFlags(0)
 
+	if help(os.Args[1:], os.Stderr) {
+		return
+	}
+
 	cacheDir = os.Getenv("WHATWG_CACHE_DIR")
 	if cacheDir == "" {
 		base, err := os.UserCacheDir()
@@ -51,8 +55,8 @@ func main() {
 
 	args := os.Args[1:]
 	if len(args) == 0 {
-		fmt.Fprint(os.Stdout, usage)
-		os.Exit(0)
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
 	}
 
 	sub := args[0]
@@ -62,20 +66,20 @@ func main() {
 	switch sub {
 	case "section":
 		if len(rest) == 0 {
-			fmt.Fprintln(os.Stdout, "usage: whatwg section <secno>")
-			os.Exit(1)
+			fmt.Fprintln(os.Stderr, "usage: whatwg section <secno>")
+			os.Exit(2)
 		}
 		err = whatwgSection(rest[0])
 	case "state":
 		if len(rest) == 0 {
-			fmt.Fprintln(os.Stdout, "usage: whatwg state <name-or-secno>")
-			os.Exit(1)
+			fmt.Fprintln(os.Stderr, "usage: whatwg state <name-or-secno>")
+			os.Exit(2)
 		}
 		err = whatwgState(strings.Join(rest, " "))
 	case "element":
 		if len(rest) == 0 {
-			fmt.Fprintln(os.Stdout, "usage: whatwg element <name>")
-			os.Exit(1)
+			fmt.Fprintln(os.Stderr, "usage: whatwg element <name>")
+			os.Exit(2)
 		}
 		err = whatwgElement(rest[0])
 	case "algo":
@@ -93,20 +97,20 @@ func main() {
 		if *list {
 			err = whatwgAlgoList()
 		} else if fs.NArg() == 0 {
-			fmt.Fprintln(os.Stdout, "usage: whatwg algo [-list] <name-or-id>")
-			os.Exit(1)
+			fmt.Fprintln(os.Stderr, "usage: whatwg algo [-list] <name-or-id>")
+			os.Exit(2)
 		} else {
 			err = whatwgAlgoShow(strings.Join(fs.Args(), " "))
 		}
 	case "anchor":
 		if len(rest) == 0 {
-			fmt.Fprintln(os.Stdout, "usage: whatwg anchor <slug>")
-			os.Exit(1)
+			fmt.Fprintln(os.Stderr, "usage: whatwg anchor <slug>")
+			os.Exit(2)
 		}
 		err = whatwgAnchor(rest[0])
 	default:
-		fmt.Fprint(os.Stdout, usage)
-		os.Exit(0)
+		fmt.Fprint(os.Stderr, usage)
+		os.Exit(2)
 	}
 
 	if err != nil {
@@ -123,7 +127,22 @@ const usage = `usage: whatwg <command> [args]
   algo -list              list algorithm blocks
   algo <name-or-id>       print one algorithm block
   anchor <slug>           print fragment at #slug
+  help                    print this usage
 `
+
+// help reports whether args ask for usage,
+// printing it to w if they do.
+func help(args []string, w io.Writer) bool {
+	if len(args) == 0 {
+		return false
+	}
+	switch args[0] {
+	case "help", "-h", "--help":
+		fmt.Fprint(w, usage)
+		return true
+	}
+	return false
+}
 
 func whatwgSection(secno string) error {
 	doc, err := specDoc()

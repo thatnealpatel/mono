@@ -19,6 +19,9 @@ import (
 
 func main() {
 	log.SetFlags(0)
+	if help(os.Args[1:], os.Stderr) {
+		return
+	}
 	var location string
 	if len(os.Args) > 1 {
 		location = os.Args[1]
@@ -28,6 +31,27 @@ func main() {
 		log.Fatalf("wttr: %v", err)
 	}
 	fmt.Print(string(lightMode(body)))
+}
+
+const usage = `usage: wttr [<location>]
+       wttr help
+
+Prints the https://wttr.in forecast for location,
+recolored for a light terminal.
+`
+
+// help reports whether args ask for usage,
+// printing it to w if they do.
+func help(args []string, w io.Writer) bool {
+	if len(args) == 0 {
+		return false
+	}
+	switch args[0] {
+	case "help", "-h", "--help":
+		fmt.Fprint(w, usage)
+		return true
+	}
+	return false
 }
 
 func fetch(location string) ([]byte, error) {
