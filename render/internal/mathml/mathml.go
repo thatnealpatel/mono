@@ -293,9 +293,9 @@ func classifyAtom(node latex.Node) atomClass {
 			return atomBinary
 		}
 		switch node.Name {
-		case `\langle`, `\lfloor`, `\lceil`, `\lVert`, `\bigl`, `\{`:
+		case `\langle`, `\lfloor`, `\lceil`, `\lVert`, `\lvert`, `\lbrace`, `\bigl`, `\{`:
 			return atomOpen
-		case `\rangle`, `\rfloor`, `\rceil`, `\rVert`, `\bigr`, `\}`:
+		case `\rangle`, `\rfloor`, `\rceil`, `\rVert`, `\rvert`, `\rbrace`, `\bigr`, `\}`:
 			return atomClose
 		}
 	}
@@ -320,7 +320,7 @@ func relationBase(node latex.Node) (latex.Command, bool) {
 func binaryBase(node latex.Node) bool {
 	switch node := node.(type) {
 	case latex.Command:
-		return node.Name == `\mathbin` || node.Name == `\triangleright`
+		return node.Name == `\mathbin` || node.Name == `\triangleright` || node.Name == `\triangleleft`
 	case latex.Sup:
 		return binaryBase(node.Base)
 	case latex.Sub:
@@ -482,7 +482,9 @@ func (w *writer) relationNucleus(node latex.Node) {
 
 func commandIsOperator(name string) bool {
 	switch name {
-	case `\sum`, `\prod`, `\int`, `\bigcup`, `\bigsqcup`, `\limsup`, `\liminf`, `\bigoplus`, `\gcd`, `\log`, `\sin`, `\cos`, `\exp`, `\ln`, `\min`, `\max`, `\deg`, `\dim`, `\ker`, `\operatorname`:
+	case `\sum`, `\prod`, `\int`, `\oint`, `\iint`, `\iiint`, `\bigcup`, `\bigsqcup`, `\limsup`, `\liminf`,
+		`\bigoplus`, `\bigotimes`, `\bigcap`, `\bigvee`, `\bigwedge`, `\coprod`,
+		`\gcd`, `\log`, `\sin`, `\cos`, `\exp`, `\ln`, `\min`, `\max`, `\deg`, `\dim`, `\ker`, `\operatorname`:
 		return true
 	default:
 		return false
@@ -491,7 +493,9 @@ func commandIsOperator(name string) bool {
 
 func commandIsBinary(name string) bool {
 	switch name {
-	case `\pm`, `\mp`, `\times`, `\div`, `\cdot`, `\circ`, `\otimes`, `\oplus`, `\rtimes`, `\cup`, `\sqcup`, `\cap`, `\setminus`, `\triangleright`:
+	case `\pm`, `\mp`, `\times`, `\div`, `\cdot`, `\circ`, `\otimes`, `\oplus`, `\ominus`, `\odot`, `\rtimes`, `\ltimes`,
+		`\cup`, `\sqcup`, `\cap`, `\sqcap`, `\uplus`, `\amalg`, `\setminus`, `\wedge`, `\land`, `\vee`, `\lor`,
+		`\star`, `\ast`, `\bullet`, `\triangleright`, `\triangleleft`:
 		return true
 	default:
 		return false
@@ -500,13 +504,18 @@ func commandIsBinary(name string) bool {
 
 func commandIsRelation(name string) bool {
 	switch name {
-	case `\leq`, `\le`, `\geq`, `\ge`, `\neq`, `\ne`, `\approx`, `\asymp`, `\sim`, `\gg`, `\ll`, `\gtrsim`, `\equiv`, `\cong`,
-		`\in`, `\notin`, `\subset`, `\subseteq`, `\supset`, `\supseteq`, `\smile`, `\mid`, `\nmid`, `\vert`, `\perp`,
+	case `\leq`, `\le`, `\geq`, `\ge`, `\leqslant`, `\geqslant`, `\lt`, `\gt`, `\neq`, `\ne`, `\approx`, `\asymp`,
+		`\sim`, `\simeq`, `\gg`, `\ll`, `\gtrsim`, `\lesssim`, `\equiv`, `\cong`, `\propto`, `\doteq`,
+		`\prec`, `\succ`, `\preceq`, `\succeq`,
+		`\in`, `\ni`, `\notin`, `\subset`, `\subseteq`, `\subsetneq`, `\supset`, `\supseteq`, `\supsetneq`, `\sqsubseteq`,
+		`\smile`, `\mid`, `\nmid`, `\vert`, `\perp`, `\parallel`, `\nparallel`, `\vdash`, `\models`, `\dashv`,
 		`\not`, `\centernot`, `\uparrow`, `\downarrow`, `\updownarrow`, `\Uparrow`, `\Downarrow`, `\Updownarrow`,
-		`\rightarrow`, `\to`, `\leftarrow`, `\nearrow`, `\searrow`, `\nwarrow`, `\swarrow`,
+		`\rightarrow`, `\to`, `\leftarrow`, `\gets`, `\nearrow`, `\searrow`, `\nwarrow`, `\swarrow`,
 		`\longrightarrow`, `\longleftarrow`, `\leftrightarrow`, `\longleftrightarrow`,
-		`\hookrightarrow`, `\hookleftarrow`, `\rightsquigarrow`, `\leftsquigarrow`, `\mapsto`, `\longmapsto`, `\Rightarrow`,
-		`\Longrightarrow`, `\implies`, `\Leftarrow`, `\Longleftrightarrow`, `\iff`:
+		`\hookrightarrow`, `\hookleftarrow`, `\twoheadrightarrow`, `\rightarrowtail`, `\rightleftharpoons`,
+		`\rightsquigarrow`, `\leftsquigarrow`, `\mapsto`, `\longmapsto`, `\Rightarrow`,
+		`\Longrightarrow`, `\implies`, `\Leftarrow`, `\Longleftarrow`, `\impliedby`, `\Leftrightarrow`,
+		`\Longleftrightarrow`, `\iff`:
 		return true
 	default:
 		return false
@@ -522,7 +531,18 @@ func limitOperatorBase(node latex.Node) bool {
 	case latex.SubSup:
 		return limitOperatorBase(node.Base)
 	case latex.Command:
-		return node.Name == `\limsup` || node.Name == `\liminf` || node.Name == `\bigoplus`
+		return node.Name == `\limsup` || node.Name == `\liminf` || isBigOperator(node.Name)
+	default:
+		return false
+	}
+}
+
+// isBigOperator reports n-ary operators that take limits
+// in display style, as \bigoplus does.
+func isBigOperator(name string) bool {
+	switch name {
+	case `\bigoplus`, `\bigotimes`, `\bigcap`, `\bigvee`, `\bigwedge`, `\coprod`:
+		return true
 	default:
 		return false
 	}
@@ -706,21 +726,21 @@ func (w *writer) command(command latex.Command) {
 		w.mathVariant(command.Args, italic)
 	case `\mathfrak`:
 		w.mathVariant(command.Args, fraktur)
-	case `\ell`:
-		w.element("mi", "ℓ")
 	case `\triangle`, `\neg`, `\Box`, `\Diamond`:
 		value, _ := namedOperator(command.Name)
 		w.raw(`<mo lspace="0em" rspace="0em">`)
 		w.text(value)
 		w.raw("</mo>")
-	case `\triangleright`:
-		w.binaryOperator("▷")
-	case `\lVert`, `\rVert`:
+	case `\triangleright`, `\triangleleft`:
+		value, _ := namedOperator(command.Name)
+		w.binaryOperator(value)
+	case `\lVert`, `\rVert`, `\lvert`, `\rvert`:
 		form := "prefix"
-		if command.Name == `\rVert` {
+		if command.Name[1] == 'r' {
 			form = "postfix"
 		}
-		w.raw(`<mo fence="true" form="` + form + `" stretchy="false" lspace="0em" rspace="0em">‖</mo>`)
+		value, _ := special(command.Name)
+		w.raw(`<mo fence="true" form="` + form + `" stretchy="false" lspace="0em" rspace="0em">` + value + `</mo>`)
 	case `\limsup`, `\liminf`:
 		w.raw(`<mo form="prefix" largeop="false" movablelimits="true" lspace="0em" rspace="0em">`)
 		if command.Name == `\limsup` {
@@ -729,8 +749,9 @@ func (w *writer) command(command latex.Command) {
 			w.text("lim\u2009inf")
 		}
 		w.raw(`</mo>`)
-	case `\bigoplus`:
-		w.raw(`<mo form="prefix" largeop="true" movablelimits="true" lspace="0em" rspace="0em">⨁</mo>`)
+	case `\bigoplus`, `\bigotimes`, `\bigcap`, `\bigvee`, `\bigwedge`, `\coprod`:
+		value, _ := namedOperator(command.Name)
+		w.raw(`<mo form="prefix" largeop="true" movablelimits="true" lspace="0em" rspace="0em">` + value + `</mo>`)
 	case `\bigsqcup`:
 		w.raw(`<mo form="prefix" largeop="true" movablelimits="true">⨆</mo>`)
 	case `\mathrel`:
@@ -758,7 +779,11 @@ func (w *writer) command(command latex.Command) {
 	default:
 		if value, ok := greek(command.Name); ok {
 			w.element("mi", value)
+		} else if value, ok := letterlike(command.Name); ok {
+			w.element("mi", value)
 		} else if value, ok := namedOperator(command.Name); ok {
+			w.element("mo", value)
+		} else if value, ok := special(command.Name); ok {
 			w.element("mo", value)
 		} else {
 			w.raw("<merror><mtext>")
@@ -938,6 +963,9 @@ func relationText(nodes []latex.Node) (string, bool) {
 			value, ok := namedOperator(node.Name)
 			if !ok {
 				value, ok = greek(node.Name)
+			}
+			if !ok {
+				value, ok = letterlike(node.Name)
 			}
 			if !ok {
 				return "", false
@@ -1194,7 +1222,9 @@ func greek(command string) (string, bool) {
 		return "γ", true
 	case `\delta`:
 		return "δ", true
-	case `\epsilon`, `\varepsilon`:
+	case `\epsilon`:
+		return "ϵ", true
+	case `\varepsilon`:
 		return "ε", true
 	case `\zeta`:
 		return "ζ", true
@@ -1202,10 +1232,14 @@ func greek(command string) (string, bool) {
 		return "η", true
 	case `\theta`:
 		return "θ", true
+	case `\vartheta`:
+		return "ϑ", true
 	case `\iota`:
 		return "ι", true
 	case `\kappa`:
 		return "κ", true
+	case `\varkappa`:
+		return "ϰ", true
 	case `\lambda`:
 		return "λ", true
 	case `\mu`:
@@ -1216,15 +1250,23 @@ func greek(command string) (string, bool) {
 		return "ξ", true
 	case `\pi`:
 		return "π", true
+	case `\varpi`:
+		return "ϖ", true
 	case `\rho`:
 		return "ρ", true
+	case `\varrho`:
+		return "ϱ", true
 	case `\sigma`:
 		return "σ", true
+	case `\varsigma`:
+		return "ς", true
 	case `\tau`:
 		return "τ", true
 	case `\upsilon`:
 		return "υ", true
-	case `\phi`, `\varphi`:
+	case `\phi`:
+		return "ϕ", true
+	case `\varphi`:
 		return "φ", true
 	case `\chi`:
 		return "χ", true
@@ -1246,12 +1288,43 @@ func greek(command string) (string, bool) {
 		return "Π", true
 	case `\Sigma`:
 		return "Σ", true
+	case `\Upsilon`:
+		return "Υ", true
 	case `\Phi`:
 		return "Φ", true
 	case `\Psi`:
 		return "Ψ", true
 	case `\Omega`:
 		return "Ω", true
+	default:
+		return "", false
+	}
+}
+
+func letterlike(command string) (string, bool) {
+	switch command {
+	case `\ell`:
+		return "ℓ", true
+	case `\hbar`:
+		return "ℏ", true
+	case `\aleph`:
+		return "ℵ", true
+	case `\Re`:
+		return "ℜ", true
+	case `\Im`:
+		return "ℑ", true
+	case `\wp`:
+		return "℘", true
+	case `\imath`:
+		return "ı", true
+	case `\jmath`:
+		return "ȷ", true
+	case `\top`:
+		return "⊤", true
+	case `\bot`:
+		return "⊥", true
+	case `\angle`:
+		return "∠", true
 	default:
 		return "", false
 	}
@@ -1269,6 +1342,8 @@ func namedOperator(command string) (string, bool) {
 		return "◇", true
 	case `\triangleright`:
 		return "▷", true
+	case `\triangleleft`:
+		return "◁", true
 	case `\pm`:
 		return "±", true
 	case `\mp`:
@@ -1281,12 +1356,26 @@ func namedOperator(command string) (string, bool) {
 		return "⋅", true
 	case `\circ`:
 		return "∘", true
+	case `\star`:
+		return "⋆", true
+	case `\ast`:
+		return "∗", true
+	case `\bullet`:
+		return "∙", true
+	case `\wedge`, `\land`:
+		return "∧", true
+	case `\vee`, `\lor`:
+		return "∨", true
 	case `\smile`:
 		return "⌣", true
 	case `\leq`, `\le`:
 		return "≤", true
 	case `\geq`, `\ge`:
 		return "≥", true
+	case `\leqslant`:
+		return "⩽", true
+	case `\geqslant`:
+		return "⩾", true
 	case `\neq`, `\ne`:
 		return "≠", true
 	case `\approx`:
@@ -1295,24 +1384,48 @@ func namedOperator(command string) (string, bool) {
 		return "≍", true
 	case `\sim`:
 		return "∼", true
+	case `\simeq`:
+		return "≃", true
 	case `\gg`:
 		return "≫", true
 	case `\ll`:
 		return "≪", true
 	case `\gtrsim`:
 		return "≳", true
+	case `\lesssim`:
+		return "≲", true
 	case `\equiv`:
 		return "≡", true
 	case `\cong`:
 		return "≅", true
+	case `\propto`:
+		return "∝", true
+	case `\doteq`:
+		return "≐", true
+	case `\prec`:
+		return "≺", true
+	case `\succ`:
+		return "≻", true
+	case `\preceq`:
+		return "⪯", true
+	case `\succeq`:
+		return "⪰", true
 	case `\oplus`:
 		return "⊕", true
+	case `\ominus`:
+		return "⊖", true
 	case `\otimes`:
 		return "⊗", true
+	case `\odot`:
+		return "⊙", true
 	case `\rtimes`:
 		return "⋊", true
+	case `\ltimes`:
+		return "⋉", true
 	case `\in`:
 		return "∈", true
+	case `\ni`:
+		return "∋", true
 	case `\notin`:
 		return "∉", true
 	case `\subset`:
@@ -1323,21 +1436,45 @@ func namedOperator(command string) (string, bool) {
 		return "⊃", true
 	case `\supseteq`:
 		return "⊇", true
+	case `\subsetneq`:
+		return "⊊", true
+	case `\supsetneq`:
+		return "⊋", true
+	case `\sqsubseteq`:
+		return "⊑", true
 	case `\cup`:
 		return "∪", true
 	case `\sqcup`:
 		return "⊔", true
+	case `\uplus`:
+		return "⊎", true
+	case `\amalg`:
+		return "⨿", true
 	case `\bigsqcup`:
 		return "⨆", true
 	case `\bigcup`:
 		return "⋃", true
+	case `\bigcap`:
+		return "⋂", true
+	case `\bigoplus`:
+		return "⨁", true
+	case `\bigotimes`:
+		return "⨂", true
+	case `\bigvee`:
+		return "⋁", true
+	case `\bigwedge`:
+		return "⋀", true
+	case `\coprod`:
+		return "∐", true
 	case `\cap`:
 		return "∩", true
+	case `\sqcap`:
+		return "⊓", true
 	case `\setminus`:
 		return "∖", true
 	case `\rightarrow`, `\to`:
 		return "→", true
-	case `\leftarrow`:
+	case `\leftarrow`, `\gets`:
 		return "←", true
 	case `\nearrow`:
 		return "↗", true
@@ -1355,6 +1492,12 @@ func namedOperator(command string) (string, bool) {
 		return "↪", true
 	case `\hookleftarrow`:
 		return "↩", true
+	case `\twoheadrightarrow`:
+		return "↠", true
+	case `\rightarrowtail`:
+		return "↣", true
+	case `\rightleftharpoons`:
+		return "⇌", true
 	case `\leftrightarrow`:
 		return "↔", true
 	case `\longleftrightarrow`:
@@ -1373,6 +1516,10 @@ func namedOperator(command string) (string, bool) {
 		return "⟹", true
 	case `\Leftarrow`:
 		return "⇐", true
+	case `\Longleftarrow`, `\impliedby`:
+		return "⟸", true
+	case `\Leftrightarrow`:
+		return "⇔", true
 	case `\Longleftrightarrow`, `\iff`:
 		return "⟺", true
 	case `\infty`:
@@ -1385,6 +1532,8 @@ func namedOperator(command string) (string, bool) {
 		return "∀", true
 	case `\exists`:
 		return "∃", true
+	case `\nexists`:
+		return "∄", true
 	case `\emptyset`, `\varnothing`:
 		return "∅", true
 	case `\mid`, `\vert`:
@@ -1393,6 +1542,16 @@ func namedOperator(command string) (string, bool) {
 		return "∤", true
 	case `\perp`:
 		return "⟂", true
+	case `\parallel`:
+		return "∥", true
+	case `\nparallel`:
+		return "∦", true
+	case `\vdash`:
+		return "⊢", true
+	case `\models`:
+		return "⊨", true
+	case `\dashv`:
+		return "⊣", true
 	case `\lVert`, `\rVert`:
 		return "‖", true
 	case `\langle`:
@@ -1425,10 +1584,20 @@ func namedOperator(command string) (string, bool) {
 		return "∏", true
 	case `\int`:
 		return "∫", true
+	case `\oint`:
+		return "∮", true
+	case `\iint`:
+		return "∬", true
+	case `\iiint`:
+		return "∭", true
 	case `\ldots`, `\dots`:
 		return "…", true
 	case `\cdots`:
 		return "⋯", true
+	case `\vdots`:
+		return "⋮", true
+	case `\ddots`:
+		return "⋱", true
 	case `\quad`:
 		return " ", true
 	case `\qquad`:

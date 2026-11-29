@@ -102,6 +102,129 @@ func TestRenderRoutineSymbols(t *testing.T) {
 	}
 }
 
+func TestRenderSingleCharacterSymbols(t *testing.T) {
+	for _, test := range []struct {
+		expr string
+		want string
+	}{
+		{expr: `\lesssim`, want: `<mo>≲</mo>`},
+		{expr: `\simeq`, want: `<mo>≃</mo>`},
+		{expr: `\propto`, want: `<mo>∝</mo>`},
+		{expr: `\leqslant`, want: `<mo>⩽</mo>`},
+		{expr: `\geqslant`, want: `<mo>⩾</mo>`},
+		{expr: `\prec`, want: `<mo>≺</mo>`},
+		{expr: `\succ`, want: `<mo>≻</mo>`},
+		{expr: `\preceq`, want: `<mo>⪯</mo>`},
+		{expr: `\succeq`, want: `<mo>⪰</mo>`},
+		{expr: `\doteq`, want: `<mo>≐</mo>`},
+		{expr: `\parallel`, want: `<mo>∥</mo>`},
+		{expr: `\nparallel`, want: `<mo>∦</mo>`},
+		{expr: `\subsetneq`, want: `<mo>⊊</mo>`},
+		{expr: `\supsetneq`, want: `<mo>⊋</mo>`},
+		{expr: `\ni`, want: `<mo>∋</mo>`},
+		{expr: `\sqsubseteq`, want: `<mo>⊑</mo>`},
+		{expr: `\vdash`, want: `<mo>⊢</mo>`},
+		{expr: `\models`, want: `<mo>⊨</mo>`},
+		{expr: `\dashv`, want: `<mo>⊣</mo>`},
+		{expr: `\Leftrightarrow`, want: `<mo>⇔</mo>`},
+		{expr: `\Longleftarrow`, want: `<mo>⟸</mo>`},
+		{expr: `\impliedby`, want: `<mo>⟸</mo>`},
+		{expr: `\twoheadrightarrow`, want: `<mo>↠</mo>`},
+		{expr: `\rightarrowtail`, want: `<mo>↣</mo>`},
+		{expr: `\gets`, want: `<mo>←</mo>`},
+		{expr: `\rightleftharpoons`, want: `<mo>⇌</mo>`},
+		{expr: `\sqcap`, want: `<mo>⊓</mo>`},
+		{expr: `\ltimes`, want: `<mo>⋉</mo>`},
+		{expr: `\ominus`, want: `<mo>⊖</mo>`},
+		{expr: `\odot`, want: `<mo>⊙</mo>`},
+		{expr: `\wedge`, want: `<mo>∧</mo>`},
+		{expr: `\land`, want: `<mo>∧</mo>`},
+		{expr: `\vee`, want: `<mo>∨</mo>`},
+		{expr: `\lor`, want: `<mo>∨</mo>`},
+		{expr: `\triangleleft`, want: `<mo form="infix" fence="false" separator="false" stretchy="false" lspace="0em" rspace="0em">◁</mo>`},
+		{expr: `\star`, want: `<mo>⋆</mo>`},
+		{expr: `\ast`, want: `<mo>∗</mo>`},
+		{expr: `\bullet`, want: `<mo>∙</mo>`},
+		{expr: `\uplus`, want: `<mo>⊎</mo>`},
+		{expr: `\amalg`, want: `<mo>⨿</mo>`},
+		{expr: `\oint`, want: `<mo>∮</mo>`},
+		{expr: `\iint`, want: `<mo>∬</mo>`},
+		{expr: `\iiint`, want: `<mo>∭</mo>`},
+		{expr: `\lbrace`, want: `<mo>{</mo>`},
+		{expr: `\rbrace`, want: `<mo>}</mo>`},
+		{expr: `\Vert`, want: `<mo>‖</mo>`},
+		{expr: `\lt`, want: `<mo>&lt;</mo>`},
+		{expr: `\gt`, want: `<mo>&gt;</mo>`},
+		{expr: `\backslash`, want: `<mo>\</mo>`},
+		{expr: `\vartheta`, want: `<mi>ϑ</mi>`},
+		{expr: `\varrho`, want: `<mi>ϱ</mi>`},
+		{expr: `\varsigma`, want: `<mi>ς</mi>`},
+		{expr: `\varpi`, want: `<mi>ϖ</mi>`},
+		{expr: `\varkappa`, want: `<mi>ϰ</mi>`},
+		{expr: `\Upsilon`, want: `<mi>Υ</mi>`},
+		{expr: `\epsilon`, want: `<mi>ϵ</mi>`},
+		{expr: `\varepsilon`, want: `<mi>ε</mi>`},
+		{expr: `\phi`, want: `<mi>ϕ</mi>`},
+		{expr: `\varphi`, want: `<mi>φ</mi>`},
+		{expr: `\hbar`, want: `<mi>ℏ</mi>`},
+		{expr: `\aleph`, want: `<mi>ℵ</mi>`},
+		{expr: `\Re`, want: `<mi>ℜ</mi>`},
+		{expr: `\Im`, want: `<mi>ℑ</mi>`},
+		{expr: `\wp`, want: `<mi>℘</mi>`},
+		{expr: `\imath`, want: `<mi>ı</mi>`},
+		{expr: `\jmath`, want: `<mi>ȷ</mi>`},
+		{expr: `\top`, want: `<mi>⊤</mi>`},
+		{expr: `\bot`, want: `<mi>⊥</mi>`},
+		{expr: `\angle`, want: `<mi>∠</mi>`},
+		{expr: `\nexists`, want: `<mo>∄</mo>`},
+		{expr: `\vdots`, want: `<mo>⋮</mo>`},
+		{expr: `\ddots`, want: `<mo>⋱</mo>`},
+	} {
+		t.Run(test.expr, func(t *testing.T) {
+			got, err := Render(test.expr, false)
+			if err != nil {
+				t.Fatalf("Render: %v", err)
+			}
+			if want := "<math>" + test.want + "</math>"; got != want {
+				t.Errorf("got %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestRenderSingleCharacterSymbolClasses(t *testing.T) {
+	// A relation cancels a preceding binary atom;
+	// a binary atom keeps medium spaces.
+	const spaced = `<mi>a</mi><mspace width="0.2222em"/><mrow><mi>X</mi></mrow><mspace width="0.2222em"/>`
+	const cancelled = `<mi>a</mi><mrow><mi>X</mi></mrow>`
+	for _, test := range []struct {
+		commands []string
+		want     string
+	}{
+		{
+			commands: []string{`\lesssim`, `\simeq`, `\propto`, `\prec`, `\ni`, `\vdash`, `\parallel`,
+				`\Leftrightarrow`, `\impliedby`, `\twoheadrightarrow`, `\gets`, `\lt`, `\gt`},
+			want: cancelled,
+		},
+		{
+			commands: []string{`\bigotimes`, `\bigcap`, `\coprod`, `\oint`},
+			want:     spaced,
+		},
+	} {
+		for _, command := range test.commands {
+			t.Run(command, func(t *testing.T) {
+				got, err := Render(`a\mathbin{X}`+command+` b`, false)
+				if err != nil {
+					t.Fatalf("Render: %v", err)
+				}
+				if !strings.Contains(got, test.want) {
+					t.Errorf("got %q, want %q", got, test.want)
+				}
+			})
+		}
+	}
+}
+
 func TestRenderRoutineCommandSpacing(t *testing.T) {
 	// Relations cancel a preceding binary
 	// atom; named functions cancel a
@@ -215,6 +338,7 @@ func TestRenderTriangleright(t *testing.T) {
 		want string
 	}{
 		{name: "Infix", expr: `a\triangleright2`, want: `<mrow><mi>a</mi>` + space + operator + space + `<mn>2</mn></mrow>`},
+		{name: "Left", expr: `a\triangleleft2`, want: `<mrow><mi>a</mi>` + space + strings.Replace(operator, "▷", "◁", 1) + space + `<mn>2</mn></mrow>`},
 		{name: "Leading", expr: `\triangleright2`, want: `<mrow>` + operator + `<mn>2</mn></mrow>`},
 		{name: "Trailing", expr: `a\triangleright`, want: `<mrow><mi>a</mi>` + operator + `</mrow>`},
 		{name: "BeforeRelation", expr: `a\triangleright=2`, want: `<mrow><mi>a</mi>` + operator + `<mo>=</mo><mn>2</mn></mrow>`},
@@ -244,6 +368,8 @@ func TestRenderStandaloneNormDelimiters(t *testing.T) {
 		want string
 	}{
 		{name: "Norm", expr: `\lVert{x}\rVert`, want: open + `<mi>x</mi>` + close},
+		{name: "Absolute", expr: `\lvert{x}\rvert`, want: strings.ReplaceAll(open, "‖", "|") + `<mi>x</mi>` + strings.ReplaceAll(close, "‖", "|")},
+		{name: "AbsoluteCloseClass", expr: `\lvert{x}\mathrel{R}\rvert`, want: strings.ReplaceAll(open, "‖", "|") + `<mi>x</mi>` + space + relation + strings.ReplaceAll(close, "‖", "|")},
 		{name: "OpenClass", expr: `\lVert\mathrel{R}x\rVert`, want: open + relation + space + `<mi>x</mi>` + close},
 		{name: "CloseClass", expr: `\lVert{x}\mathrel{R}\rVert`, want: open + `<mi>x</mi>` + space + relation + close},
 	} {
@@ -485,6 +611,11 @@ func TestRenderMovableLimits(t *testing.T) {
 		{`\limsup`, "lim\u2009sup", "false"},
 		{`\liminf`, "lim\u2009inf", "false"},
 		{`\bigoplus`, "⨁", "true"},
+		{`\bigotimes`, "⨂", "true"},
+		{`\bigcap`, "⋂", "true"},
+		{`\bigvee`, "⋁", "true"},
+		{`\bigwedge`, "⋀", "true"},
+		{`\coprod`, "∐", "true"},
 	} {
 		base := `<mo form="prefix" largeop="` + op.large + `" movablelimits="true" lspace="0em" rspace="0em">` + op.text + `</mo>`
 		for _, attachment := range []struct {
