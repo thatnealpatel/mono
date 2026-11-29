@@ -32,7 +32,7 @@ func TestCLIUsage(t *testing.T) {
 			if got, want := cli(t.Context(), tt.args, &stdout, &stderr), tt.want; got != want {
 				t.Errorf("status = %d, want %d", got, want)
 			}
-			if !strings.HasPrefix(stderr.String(), "usage: leandoc") {
+			if !strings.HasPrefix(stderr.String(), "Leandoc answers") {
 				t.Errorf("stderr = %q, want usage", stderr.String())
 			}
 			if stdout.Len() != 0 {
@@ -88,9 +88,9 @@ func TestCLIView(t *testing.T) {
 		want int
 		msg  string
 	}{
-		{"Help", []string{"view", "-h"}, 0, "usage: leandoc"},
+		{"Help", []string{"view", "-h"}, 0, "Leandoc answers"},
 		{"Argument", []string{"view", "Nat.add_comm"}, 2, `unexpected argument "Nat.add_comm"`},
-		{"UnknownFlag", []string{"view", "-json"}, 2, "usage: leandoc"},
+		{"UnknownFlag", []string{"view", "-json"}, 2, "Leandoc answers"},
 		{"NoProject", []string{"view", "-port", "0"}, 1, "no lean-toolchain"},
 	}
 	for _, tt := range tests {

@@ -1,0 +1,122 @@
+// Leandoc answers questions about the declarations of a Lean project,
+// its packages, and its toolchain: what matches a description, what a
+// name is, what it refers to, and what refers to it. Answers are JSON
+// on stdout.
+//
+//	leandoc [-C DIR] query QUERY... [-v]
+//	leandoc [-C DIR] decl SYMBOL
+//	leandoc [-C DIR] refs to|from SYMBOL
+//	leandoc [-C DIR] view [-addr ADDRESS] [-port PORT]
+//	leandoc help
+//
+// The project is the working directory, or DIR. Only view starts a
+// server; the rest read the index and exit.
+//
+// Answers come from the compiled modules, not the sources. Only what
+// lake build has built is found. A reference is a name in the term Lean
+// elaborated, so it includes what tactics, notation, and instances put
+// there, which a search of the source does not see.
+//
+// # Searching
+//
+// The query command is a BM25 search:
+//
+//	leandoc query sum of nonnegative terms
+//
+// It answers "mode": "search" with every match, best first. It is never
+// cut short; pipe it through jq. A match has name, kind, signature,
+// file, line, end_line, and a snippet of the docstring. A final -v adds
+// the score of each.
+//
+// # Reading a declaration
+//
+// The decl command looks SYMBOL up exactly, as a name or as a key:
+//
+//	leandoc decl Finset.sum_le_sum
+//
+// It answers "mode": "exact" with one match for each declaration of
+// that name. A match has name, kind, signature, docstring, file, line,
+// end_line, and body, the source lines of the declaration. A miss
+// answers "mode": "miss" with candidates, the names that share the last
+// dotted component.
+//
+// A key is the name, except for a private declaration, whose match has
+// both. A declaration that an attribute such as to_additive generated
+// has the lines that generated it as its body.
+//
+// # Following references
+//
+// The refs command answers with two lists of keys, proof and type:
+//
+//	leandoc refs from Nat.add_comm
+//	leandoc refs to Nat.add_comm
+//
+// With from, they are the keys SYMBOL mentions in its proof term and in
+// its statement. With to, they are the declarations that mention SYMBOL
+// in their proof terms and in their statements. Each key is a SYMBOL to
+// pass back unchanged, to refs or to decl. For a private declaration,
+// SYMBOL must be the key.
+//
+// One call is one step. The caller chooses which keys to follow and
+// when to stop.
+//
+// A ref says the term mentions the key, not that the proof needs it.
+// Empty lists do not make a leaf: decl shows "unresolved": true where
+// the proof was not loaded, and a miss where nothing has the key.
+//
+// With to, only the project is searched, not its packages or the
+// toolchain. The answer is not cut short, and a name such as Nat has
+// thousands of references to it.
+//
+// # Drawing a proof
+//
+// The view command serves a page that draws what a proof uses: pick a
+// theorem, see the declarations its proof term mentions, and expand any
+// of them in place. The address of the page holds the view, so a view
+// is a link and Back undoes a change to one.
+//
+//	leandoc view -port 8000
+//
+// An agent sets what every open page shows by posting a view:
+//
+//	curl -d '{"root": "Nat.add_comm", "reveal": ["Nat.succ_add"]}' localhost:8000/api/jump
+//
+// The fields are root; open, the keys whose refs are drawn; pin, the
+// keys drawn whatever their kind; statements, to draw type refs too;
+// all, to draw every kind and not only theorems and axioms; select; and
+// reveal, the keys to bring into view by opening a shortest path to
+// each from the root. The answer is the view as worked out, its graph,
+// and the number of open pages.
+//
+// # Reference: indexing
+//
+// The project, its packages, and the toolchain each have an index. The
+// first command after a build indexes what changed. A dependency the
+// size of Mathlib takes a few minutes; commands started meanwhile wait
+// for it. Indexes are kept in LEANDOC_CACHE_DIR, by default
+// ~/.cache/leandoc.
+//
+// # Reference: flags and exit status
+//
+//	-C      project root, given first (default: working directory)
+//	-v      include the BM25 score of each match of query, given last
+//	-addr   address view listens on (default: 127.0.0.1)
+//	-port   port view listens on (default: 8000)
+//
+// The exit status is 0 for an answer, a miss included, 1 for a failure,
+// and 2 for a command line leandoc cannot read.
+//
+// # Reference: routes of view
+//
+//	GET  /                 the page
+//	GET  /api/search?q=    declarations to pick a root from
+//	GET  /api/decl?key=    one declaration
+//	GET  /api/graph?root=  the graph of a view; also open, pin, statements, all
+//	POST /api/jump         set the view of every open page
+//	GET  /api/events       the views posted, as a page listens for them
+//
+// # Security
+//
+// Leandoc provides no security properties. The view command serves
+// anyone who can reach its address.
+package main
