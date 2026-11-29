@@ -89,6 +89,11 @@ func TestRenderRoutineSymbols(t *testing.T) {
 		{expr: `\cos`, want: `<mo>cos</mo>`},
 		{expr: `\exp`, want: `<mo>exp</mo>`},
 		{expr: `\ln`, want: `<mo>ln</mo>`},
+		{expr: `\lnot`, want: `<mo lspace="0em" rspace="0em">¬</mo>`},
+		{expr: `\coloneqq`, want: `<mo>≔</mo>`},
+		{expr: `\leadsto`, want: `<mo>⇝</mo>`},
+		{expr: `\prime`, want: `<mo>′</mo>`},
+		{expr: `\dagger`, want: `<mo>†</mo>`},
 	} {
 		t.Run(test.expr, func(t *testing.T) {
 			got, err := Render(test.expr, false)
@@ -236,12 +241,12 @@ func TestRenderRoutineCommandSpacing(t *testing.T) {
 		spaces   int
 	}{
 		{
-			commands: []string{`\asymp`, `\sim`, `\gg`, `\ll`, `\gtrsim`, `\Longleftrightarrow`},
+			commands: []string{`\asymp`, `\sim`, `\gg`, `\ll`, `\gtrsim`, `\Longleftrightarrow`, `\coloneqq`, `\leadsto`},
 			expr:     `a\mathbin{X}%s`,
 			want:     `<mi>a</mi><mrow><mi>X</mi></mrow>`,
 		},
 		{
-			commands: []string{`\sin`, `\cos`, `\exp`, `\ln`},
+			commands: []string{`\sin`, `\cos`, `\exp`, `\ln`, `\tan`, `\sec`, `\csc`, `\cot`, `\sinh`, `\cosh`, `\tanh`, `\arcsin`, `\arccos`, `\arctan`, `\arg`, `\hom`, `\lg`},
 			expr:     `%s\mathbin{X}b`,
 			want:     `<mrow><mi>X</mi></mrow><mi>b</mi>`,
 		},
@@ -376,6 +381,59 @@ func TestRenderNativeElements(t *testing.T) {
 				t.Errorf("got %q, want %q", got, want)
 			}
 		})
+	}
+}
+
+func TestRenderNamedFunctions(t *testing.T) {
+	for _, name := range []string{`\tan`, `\sec`, `\csc`, `\cot`, `\sinh`, `\cosh`, `\tanh`, `\arcsin`, `\arccos`, `\arctan`, `\arg`, `\hom`, `\lg`} {
+		got, err := Render(name+`{x}`, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := `<math><mrow><mo>` + name[1:] + `</mo><mi>x</mi></mrow></math>`; got != want {
+			t.Errorf("Render(%q) = %q, want %q", name+`{x}`, got, want)
+		}
+	}
+}
+
+func TestRenderVariantLimits(t *testing.T) {
+	const lim = `<mo form="prefix" largeop="false" movablelimits="true" lspace="0em" rspace="0em">lim</mo>`
+	for _, test := range []struct {
+		expr string
+		want string
+	}{
+		{expr: `\varlimsup`, want: `<mover>` + lim + `<mo>¯</mo></mover>`},
+		{expr: `\varliminf`, want: `<munder>` + lim + `<mo>_</mo></munder>`},
+		{expr: `\varlimsup_n`, want: `<munder accentunder="false"><mover>` + lim + `<mo>¯</mo></mover><mi>n</mi></munder>`},
+		{expr: `a\varliminf_n b`, want: `<mrow><mi>a</mi><mspace width="0.1667em"/><munder accentunder="false"><munder>` + lim + `<mo>_</mo></munder><mi>n</mi></munder><mspace width="0.1667em"/><mspace width="0.25em"/><mi>b</mi></mrow>`},
+	} {
+		got, err := Render(test.expr, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := `<math display="block">` + test.want + `</math>`; got != want {
+			t.Errorf("Render(%q) = %q, want %q", test.expr, got, want)
+		}
+	}
+}
+
+func TestRenderBigRelation(t *testing.T) {
+	const space = `<mspace width="0.2778em"/>`
+	for _, test := range []struct {
+		expr string
+		want string
+	}{
+		{expr: `a\bigm|b`, want: `<mrow><mi>a</mi>` + space + `<mo fence="true" form="infix" stretchy="true" lspace="0em" rspace="0em" minsize="1.2em" maxsize="1.2em">|</mo>` + space + `<mi>b</mi></mrow>`},
+		{expr: `a\Biggm\vert b`, want: `<mrow><mi>a</mi>` + space + `<mo fence="true" form="infix" stretchy="true" lspace="0em" rspace="0em" minsize="2.471em" maxsize="2.471em">|</mo>` + space + `<mspace width="0.25em"/><mi>b</mi></mrow>`},
+		{expr: `x_{a\Bigm|b}`, want: `<msub><mi>x</mi><mrow><mi>a</mi><mo fence="true" form="infix" stretchy="true" lspace="0em" rspace="0em" minsize="1.623em" maxsize="1.623em">|</mo><mi>b</mi></mrow></msub>`},
+	} {
+		got, err := Render(test.expr, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := `<math>` + test.want + `</math>`; got != want {
+			t.Errorf("Render(%q) = %q, want %q", test.expr, got, want)
+		}
 	}
 }
 

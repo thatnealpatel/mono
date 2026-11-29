@@ -275,7 +275,8 @@ func isBigDelimiter(name string) bool {
 	switch name {
 	case `\big`, `\Big`, `\bigg`, `\Bigg`,
 		`\bigl`, `\Bigl`, `\biggl`, `\Biggl`,
-		`\bigr`, `\Bigr`, `\biggr`, `\Biggr`:
+		`\bigr`, `\Bigr`, `\biggr`, `\Biggr`,
+		`\bigm`, `\Bigm`, `\biggm`, `\Biggm`:
 		return true
 	default:
 		return false

@@ -178,6 +178,7 @@ func TestParseCommandVariants(t *testing.T) {
 		{expr: `\overset{a}{=}`, want: []Node{Command{Name: `\overset`, Args: [][]Node{{Letter("a")}, {Operator("=")}}}}},
 		{expr: `\Biggl(`, want: []Node{Command{Name: `\Biggl`, Args: [][]Node{{Operator("(")}}}}},
 		{expr: `\big\lvert`, want: []Node{Command{Name: `\big`, Args: [][]Node{{Operator(`\lvert`)}}}}},
+		{expr: `\Bigm|`, want: []Node{Command{Name: `\Bigm`, Args: [][]Node{{Operator("|")}}}}},
 	} {
 		t.Run(test.expr, func(t *testing.T) {
 			got, err := Parse(test.expr)

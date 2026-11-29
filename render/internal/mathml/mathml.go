@@ -323,7 +323,8 @@ func classifyAtom(node latex.Node) atomClass {
 func relationBase(node latex.Node) (latex.Command, bool) {
 	switch node := node.(type) {
 	case latex.Command:
-		return node, node.Name == `\mathrel`
+		_, form, ok := bigDelimiter(node.Name)
+		return node, node.Name == `\mathrel` || ok && form == "infix"
 	case latex.Sup:
 		return relationBase(node.Base)
 	case latex.Sub:
@@ -504,9 +505,11 @@ func (w *writer) relationNucleus(node latex.Node) {
 func commandIsOperator(name string) bool {
 	switch name {
 	case `\sum`, `\prod`, `\int`, `\oint`, `\iint`, `\iiint`, `\bigcup`, `\bigsqcup`,
-		`\lim`, `\limsup`, `\liminf`, `\sup`, `\inf`, `\det`, `\Pr`, `\operatorname*`,
+		`\lim`, `\limsup`, `\liminf`, `\varlimsup`, `\varliminf`, `\sup`, `\inf`, `\det`, `\Pr`, `\operatorname*`,
 		`\bigoplus`, `\bigotimes`, `\bigcap`, `\bigvee`, `\bigwedge`, `\coprod`,
-		`\gcd`, `\log`, `\sin`, `\cos`, `\exp`, `\ln`, `\min`, `\max`, `\deg`, `\dim`, `\ker`, `\operatorname`:
+		`\gcd`, `\log`, `\lg`, `\ln`, `\exp`, `\min`, `\max`, `\deg`, `\dim`, `\ker`, `\hom`, `\arg`,
+		`\sin`, `\cos`, `\tan`, `\sec`, `\csc`, `\cot`, `\sinh`, `\cosh`, `\tanh`, `\arcsin`, `\arccos`, `\arctan`,
+		`\operatorname`:
 		return true
 	default:
 		return false
@@ -517,7 +520,7 @@ func commandIsBinary(name string) bool {
 	switch name {
 	case `\pm`, `\mp`, `\times`, `\div`, `\cdot`, `\circ`, `\otimes`, `\oplus`, `\ominus`, `\odot`, `\rtimes`, `\ltimes`,
 		`\cup`, `\sqcup`, `\cap`, `\sqcap`, `\uplus`, `\amalg`, `\setminus`, `\wedge`, `\land`, `\vee`, `\lor`,
-		`\star`, `\ast`, `\bullet`, `\triangleright`, `\triangleleft`:
+		`\star`, `\ast`, `\bullet`, `\dagger`, `\triangleright`, `\triangleleft`:
 		return true
 	default:
 		return false
@@ -527,7 +530,7 @@ func commandIsBinary(name string) bool {
 func commandIsRelation(name string) bool {
 	switch name {
 	case `\leq`, `\le`, `\geq`, `\ge`, `\leqslant`, `\geqslant`, `\lt`, `\gt`, `\neq`, `\ne`, `\approx`, `\asymp`,
-		`\sim`, `\simeq`, `\gg`, `\ll`, `\gtrsim`, `\lesssim`, `\equiv`, `\cong`, `\propto`, `\doteq`,
+		`\sim`, `\simeq`, `\gg`, `\ll`, `\gtrsim`, `\lesssim`, `\equiv`, `\cong`, `\propto`, `\doteq`, `\coloneqq`,
 		`\prec`, `\succ`, `\preceq`, `\succeq`,
 		`\in`, `\ni`, `\notin`, `\subset`, `\subseteq`, `\subsetneq`, `\supset`, `\supseteq`, `\supsetneq`, `\sqsubseteq`,
 		`\smile`, `\mid`, `\nmid`, `\vert`, `\perp`, `\parallel`, `\nparallel`, `\vdash`, `\models`, `\dashv`,
@@ -535,7 +538,7 @@ func commandIsRelation(name string) bool {
 		`\rightarrow`, `\to`, `\leftarrow`, `\gets`, `\nearrow`, `\searrow`, `\nwarrow`, `\swarrow`,
 		`\longrightarrow`, `\longleftarrow`, `\leftrightarrow`, `\longleftrightarrow`,
 		`\hookrightarrow`, `\hookleftarrow`, `\twoheadrightarrow`, `\rightarrowtail`, `\rightleftharpoons`,
-		`\rightsquigarrow`, `\leftsquigarrow`, `\mapsto`, `\longmapsto`, `\Rightarrow`,
+		`\rightsquigarrow`, `\leadsto`, `\leftsquigarrow`, `\mapsto`, `\longmapsto`, `\Rightarrow`,
 		`\Longrightarrow`, `\implies`, `\Leftarrow`, `\Longleftarrow`, `\impliedby`, `\Leftrightarrow`,
 		`\Longleftrightarrow`, `\iff`, `\stackrel`:
 		return true
@@ -563,7 +566,8 @@ func limitOperatorBase(node latex.Node) bool {
 // limits in display style.
 func isLimitFunction(name string) bool {
 	switch name {
-	case `\lim`, `\limsup`, `\liminf`, `\sup`, `\inf`, `\max`, `\min`, `\det`, `\Pr`, `\operatorname*`:
+	case `\lim`, `\limsup`, `\liminf`, `\varlimsup`, `\varliminf`, `\sup`, `\inf`, `\max`, `\min`, `\det`, `\Pr`,
+		`\operatorname*`:
 		return true
 	default:
 		return false
@@ -680,11 +684,16 @@ func (w *writer) command(command latex.Command) {
 		}
 	case `\big`, `\Big`, `\bigg`, `\Bigg`,
 		`\bigl`, `\Bigl`, `\biggl`, `\Biggl`,
-		`\bigr`, `\Bigr`, `\biggr`, `\Biggr`:
+		`\bigr`, `\Bigr`, `\biggr`, `\Biggr`,
+		`\bigm`, `\Bigm`, `\biggm`, `\Biggm`:
 		size, form, _ := bigDelimiter(command.Name)
-		if form == "" {
+		switch form {
+		case "":
 			w.raw(`<mo fence="true" stretchy="true" lspace="0em" rspace="0em"`)
-		} else {
+		case "infix":
+			// The relation spaces are written around it.
+			w.raw(`<mo fence="true" form="infix" stretchy="true" lspace="0em" rspace="0em"`)
+		default:
 			w.raw(`<mo fence="true" form="` + form + `" stretchy="true"`)
 		}
 		w.raw(` minsize="` + size + `" maxsize="` + size + `">`)
@@ -819,7 +828,7 @@ func (w *writer) command(command latex.Command) {
 		w.upright = true
 		w.arguments(command.Args)
 		w.upright = previous
-	case `\triangle`, `\neg`, `\Box`, `\Diamond`:
+	case `\triangle`, `\neg`, `\lnot`, `\Box`, `\Diamond`:
 		value, _ := namedOperator(command.Name)
 		w.raw(`<mo lspace="0em" rspace="0em">`)
 		w.text(value)
@@ -847,6 +856,14 @@ func (w *writer) command(command latex.Command) {
 			w.text(command.Name[1:])
 		}
 		w.raw(`</mo>`)
+	case `\varlimsup`, `\varliminf`:
+		// Limits attach to the whole embellished operator.
+		lim := `<mo form="prefix" largeop="false" movablelimits="true" lspace="0em" rspace="0em">lim</mo>`
+		if command.Name == `\varlimsup` {
+			w.raw("<mover>" + lim + "<mo>¯</mo></mover>")
+		} else {
+			w.raw("<munder>" + lim + "<mo>_</mo></munder>")
+		}
 	case `\bigoplus`, `\bigotimes`, `\bigcap`, `\bigvee`, `\bigwedge`, `\coprod`:
 		value, _ := namedOperator(command.Name)
 		w.raw(`<mo form="prefix" largeop="true" movablelimits="true" lspace="0em" rspace="0em">` + value + `</mo>`)
@@ -859,7 +876,8 @@ func (w *writer) command(command latex.Command) {
 	case `\mod`, `\bmod`:
 		w.element("mo", "mod")
 		w.arguments(command.Args)
-	case `\gcd`, `\log`, `\sin`, `\cos`, `\exp`, `\ln`, `\deg`, `\dim`, `\ker`:
+	case `\gcd`, `\log`, `\lg`, `\ln`, `\exp`, `\deg`, `\dim`, `\ker`, `\hom`, `\arg`,
+		`\sin`, `\cos`, `\tan`, `\sec`, `\csc`, `\cot`, `\sinh`, `\cosh`, `\tanh`, `\arcsin`, `\arccos`, `\arctan`:
 		w.element("mo", command.Name[1:])
 		w.arguments(command.Args)
 	case `\pmod`:
@@ -934,6 +952,8 @@ func bigDelimiter(name string) (size, form string, ok bool) {
 		base, form = name[:len(name)-1], "prefix"
 	case strings.HasSuffix(name, "r"):
 		base, form = name[:len(name)-1], "postfix"
+	case strings.HasSuffix(name, "m"):
+		base, form = name[:len(name)-1], "infix"
 	}
 	switch base {
 	case `\big`:
@@ -1541,7 +1561,7 @@ func namedOperator(command string) (string, bool) {
 	switch command {
 	case `\triangle`:
 		return "△", true
-	case `\neg`:
+	case `\neg`, `\lnot`:
 		return "¬", true
 	case `\Box`:
 		return "□", true
@@ -1569,6 +1589,10 @@ func namedOperator(command string) (string, bool) {
 		return "∗", true
 	case `\bullet`:
 		return "∙", true
+	case `\dagger`:
+		return "†", true
+	case `\prime`:
+		return "′", true
 	case `\wedge`, `\land`:
 		return "∧", true
 	case `\vee`, `\lor`:
@@ -1609,6 +1633,8 @@ func namedOperator(command string) (string, bool) {
 		return "∝", true
 	case `\doteq`:
 		return "≐", true
+	case `\coloneqq`:
+		return "≔", true
 	case `\prec`:
 		return "≺", true
 	case `\succ`:
@@ -1709,7 +1735,7 @@ func namedOperator(command string) (string, bool) {
 		return "↔", true
 	case `\longleftrightarrow`:
 		return "⟷", true
-	case `\rightsquigarrow`:
+	case `\rightsquigarrow`, `\leadsto`:
 		return "⇝", true
 	case `\leftsquigarrow`:
 		return "⇜", true
