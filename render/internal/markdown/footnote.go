@@ -77,7 +77,7 @@ func printFootnoteHTML(p *printer) {
 		return
 	}
 
-	p.html(`<div class="footnotes">Footnotes</div>`, "\n")
+	p.html(`<hr class="footnotes" />`, "\n")
 	p.html("<ol>\n")
 	for num, note := range p.footnotelist {
 		num++
