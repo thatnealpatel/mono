@@ -99,15 +99,18 @@ func openFixture(t *testing.T, root string, toolchain ...string) *catalog {
 			t.Fatalf("%s: %v", c.kind, err)
 		}
 		cat.indexes = append(cat.indexes, ix)
+		if c.kind == "project" {
+			cat.project = ix
+		}
 	}
 	return cat
 }
 
-func query(t *testing.T, cat *catalog, q string, verbose bool) indexing.Envelope {
+func envelope(t *testing.T, write func(w io.Writer) error) indexing.Envelope {
 	t.Helper()
 	var buf bytes.Buffer
-	if err := run(&buf, cat, q, verbose); err != nil {
-		t.Fatalf("run %q: %v", q, err)
+	if err := write(&buf); err != nil {
+		t.Fatal(err)
 	}
 	var env indexing.Envelope
 	if err := json.Unmarshal(buf.Bytes(), &env); err != nil {
@@ -119,13 +122,50 @@ func query(t *testing.T, cat *catalog, q string, verbose bool) indexing.Envelope
 	return env
 }
 
+func query(t *testing.T, cat *catalog, q string, verbose bool) indexing.Envelope {
+	t.Helper()
+	return envelope(t, func(w io.Writer) error { return writeQuery(w, cat, q, verbose) })
+}
+
+func lookup(t *testing.T, cat *catalog, name string) indexing.Envelope {
+	t.Helper()
+	return envelope(t, func(w io.Writer) error { return writeDecl(w, cat, name) })
+}
+
 func exact(t *testing.T, cat *catalog, name string) indexing.Match {
 	t.Helper()
-	env := query(t, cat, name, false)
+	env := lookup(t, cat, name)
 	if env.Mode != "exact" || len(env.Matches) != 1 {
 		t.Fatalf("lookup %s: env = %+v, want one exact match", name, env)
 	}
 	return env.Matches[0]
+}
+
+func TestRefs(t *testing.T) {
+	cat := openFixture(t, fixture(t))
+	const (
+		helper = "_private.Demo.Basic.0.Demo.helper"
+		aux    = "_private.Demo.Sealed.0.Demo.sealed_aux"
+	)
+	tests := []struct {
+		dir, key, want string
+	}{
+		{"from", "Demo.sealed_eq", `{"proof":["` + aux + `"],"type":["Demo.sealed","Eq","Nat","OfNat.ofNat","instOfNatNat"]}`},
+		{"from", "Demo.absent", `{"proof":[],"type":[]}`},
+		{"to", helper, `{"proof":["Demo.uses_helper"],"type":[]}`},
+		{"to", "Demo.sealed", `{"proof":["Demo.sealed_twice","` + aux + `"],` +
+			`"type":["Demo.sealed_eq","Demo.sealed_twice","` + aux + `"]}`},
+		{"to", "Demo.absent", `{"proof":[],"type":[]}`},
+	}
+	for _, tt := range tests {
+		var buf bytes.Buffer
+		if err := writeRefs(&buf, cat, tt.dir, tt.key); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := strings.TrimSpace(buf.String()), tt.want; got != want {
+			t.Errorf("refs %s %s = %s, want %s", tt.dir, tt.key, got, want)
+		}
+	}
 }
 
 func TestLookup(t *testing.T) {
@@ -212,22 +252,8 @@ func TestLookup(t *testing.T) {
 		}
 	})
 
-	t.Run("Refs", func(t *testing.T) {
-		var buf bytes.Buffer
-		if err := run(&buf, cat, "Demo.uses_helper", false); err != nil {
-			t.Fatal(err)
-		}
-		var env struct{ Matches []exactMatch }
-		if err := json.Unmarshal(buf.Bytes(), &env); err != nil {
-			t.Fatal(err)
-		}
-		if got, want := env.Matches[0].ProofRefs, []string{"Nat", "_private.Demo.Basic.0.Demo.helper"}; !slices.Equal(got, want) {
-			t.Errorf("proof_refs = %v, want %v\n%s", got, want, buf.String())
-		}
-	})
-
 	t.Run("Miss", func(t *testing.T) {
-		env := query(t, cat, "second", false)
+		env := lookup(t, cat, "second")
 		if got, want := env.Mode, "miss"; got != want {
 			t.Errorf("mode = %q, want %q", got, want)
 		}
@@ -566,7 +592,7 @@ func TestRebuild(t *testing.T) {
 	}
 
 	cat := openFixture(t, root)
-	if env := query(t, cat, "Demo.added", false); env.Mode != "miss" {
+	if env := lookup(t, cat, "Demo.added"); env.Mode != "miss" {
 		t.Errorf("unbuilt declaration: env = %+v, want a miss", env)
 	}
 	cat.Close()

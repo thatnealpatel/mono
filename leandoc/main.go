@@ -13,8 +13,6 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
-
-	"patel.codes/indexing"
 )
 
 func main() {
@@ -39,24 +37,37 @@ func cli(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		usage(stderr)
 		return 2
 	}
+	var answer func(cat *catalog) error
 	switch args[0] {
 	case "help", "-h", "--help":
 		usage(stderr)
 		return 0
 	case "view":
 		return view(ctx, args[1:], stderr)
-	}
-
-	var verbose bool
-	if args[0] == "-v" {
-		verbose = true
-		args = args[1:]
-		if len(args) == 0 {
-			usage(stderr)
-			return 2
+	case "query":
+		words := args[1:]
+		verbose := len(words) > 0 && words[len(words)-1] == "-v"
+		if verbose {
+			words = words[:len(words)-1]
+		}
+		if len(words) > 0 {
+			answer = func(cat *catalog) error {
+				return writeQuery(stdout, cat, strings.Join(words, " "), verbose)
+			}
+		}
+	case "decl":
+		if len(args) == 2 {
+			answer = func(cat *catalog) error { return writeDecl(stdout, cat, args[1]) }
+		}
+	case "refs":
+		if len(args) == 3 && (args[1] == "to" || args[1] == "from") {
+			answer = func(cat *catalog) error { return writeRefs(stdout, cat, args[1], args[2]) }
 		}
 	}
-	query := strings.Join(args, " ")
+	if answer == nil {
+		usage(stderr)
+		return 2
+	}
 
 	root, err := projectRoot()
 	if err != nil {
@@ -70,7 +81,7 @@ func cli(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 	defer cat.Close()
 
-	if err := run(stdout, cat, query, verbose); err != nil {
+	if err := answer(cat); err != nil {
 		fmt.Fprintf(stderr, "leandoc: %v\n", err)
 		return 1
 	}
@@ -78,28 +89,35 @@ func cli(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 }
 
 func usage(w io.Writer) {
-	fmt.Fprint(w, `usage: leandoc [-C DIR] [-v] <query...>
+	fmt.Fprint(w, `usage: leandoc [-C DIR] query QUERY... [-v]
+       leandoc [-C DIR] decl SYMBOL
+       leandoc [-C DIR] refs to|from SYMBOL
        leandoc [-C DIR] view [-addr ADDRESS] [-port PORT]
        leandoc help
 
-Exact-name lookup and BM25 search over the built
-declarations of a Lean project, its
-packages, and its toolchain, as a JSON envelope.
-The project is the working directory, or DIR.
+Answers questions about the built declarations of
+a Lean project, its packages, and its toolchain,
+as JSON. The project is the working directory, or
+DIR.
 
-A single whitespace-free token is an exact lookup.
-Anything else is a ranked search. Search results are
-never truncated; pipe through jq.
+query is a BM25 search. Its results are never
+truncated; pipe through jq.
 
-An exact match lists the keys its proof and its
-statement mention as proof_refs and type_refs, each
-a query to pass back unchanged. "unresolved": true
-means the proof was not loaded, so proof_refs says
-nothing.
+decl looks a name up exactly: its statement,
+docstring, location, and body. "unresolved": true
+means the proof was not loaded, so refs from it
+says nothing.
+
+refs from lists the keys that the proof and the
+statement of SYMBOL mention, as proof and type.
+refs to lists the declarations of the project whose
+proofs and whose statements mention SYMBOL;
+packages and the toolchain are not searched. Each
+key is a SYMBOL to pass back unchanged.
 
 Statements, docs, and locations come from the
 compiled modules, so only what lake build has
-built is found. The first query after a build
+built is found. The first command after a build
 indexes what changed; indexing a dependency the
 size of Mathlib takes a few minutes.
 
@@ -118,15 +136,16 @@ to each from the root. The answer is the view as
 worked out, its graph, and the number of pages.
 
 examples:
-	leandoc Nat.add_comm
-	leandoc List.map
-	leandoc group homomorphism
-	leandoc view -port 9001
+	leandoc query group homomorphism
+	leandoc decl Nat.add_comm
+	leandoc refs from Nat.add_comm
+	leandoc refs to Nat.add_comm
+	leandoc view -port 8000
 	curl -d '{"root": "Nat.add_comm", "reveal": ["Nat.succ_add"]}' localhost:8000/api/jump
 
 flags:
   -C      project root, given first (default: working directory)
-  -v      include BM25 score in output
+  -v      include BM25 scores, given last
   -addr   address view listens on (default: 127.0.0.1)
   -port   port view listens on (default: 8000)
 
@@ -135,55 +154,64 @@ environment:
 `)
 }
 
-func isIdentQuery(q string) bool {
-	return !strings.ContainsAny(q, " \t\n\r")
-}
-
-func run(w io.Writer, cat *catalog, query string, verbose bool) error {
-	var env *indexing.Envelope
-	var err error
-	if isIdentQuery(query) {
-		env, err = cat.lookup(query)
-	} else {
-		env, err = cat.search(query, -1)
-		if err == nil && !verbose {
-			for i := range env.Matches {
-				env.Matches[i].Score = 0
-			}
-		}
-	}
+func writeQuery(w io.Writer, cat *catalog, query string, verbose bool) error {
+	env, err := cat.search(query, -1)
 	if err != nil {
 		return err
 	}
-	if env.Mode != "exact" {
-		return json.NewEncoder(w).Encode(env)
+	if !verbose {
+		for i := range env.Matches {
+			env.Matches[i].Score = 0
+		}
 	}
-	matches := make([]exactMatch, len(env.Matches))
-	for i, m := range env.Matches {
-		x := &matches[i]
-		x.Match = m
-		x.Body = cat.body(m.File, m.Line, m.EndLine)
-		edges, err := cat.edges(nodeOf(m).Key)
+	return json.NewEncoder(w).Encode(env)
+}
+
+func writeDecl(w io.Writer, cat *catalog, name string) error {
+	env, err := cat.lookup(name)
+	if err != nil {
+		return err
+	}
+	for i := range env.Matches {
+		m := &env.Matches[i]
+		m.Body = cat.body(m.File, m.Line, m.EndLine)
+	}
+	return json.NewEncoder(w).Encode(env)
+}
+
+func writeRefs(w io.Writer, cat *catalog, dir, key string) error {
+	refs := struct {
+		Proof []string `json:"proof"`
+		Type  []string `json:"type"`
+	}{[]string{}, []string{}}
+	switch dir {
+	case "from":
+		edges, err := cat.edges(key)
 		if err != nil {
 			return err
 		}
 		for _, e := range edges {
 			switch e.Kind {
 			case edgeValue:
-				x.ProofRefs = append(x.ProofRefs, e.To)
+				refs.Proof = append(refs.Proof, e.To)
 			case edgeType:
-				x.TypeRefs = append(x.TypeRefs, e.To)
+				refs.Type = append(refs.Type, e.To)
 			}
 		}
+	case "to":
+		if cat.project == nil {
+			break
+		}
+		proof, err := cat.project.Sources(key, edgeValue)
+		if err != nil {
+			return err
+		}
+		typ, err := cat.project.Sources(key, edgeType)
+		if err != nil {
+			return err
+		}
+		refs.Proof = append(refs.Proof, proof...)
+		refs.Type = append(refs.Type, typ...)
 	}
-	return json.NewEncoder(w).Encode(struct {
-		Mode    string       `json:"mode"`
-		Matches []exactMatch `json:"matches"`
-	}{env.Mode, matches})
-}
-
-type exactMatch struct {
-	indexing.Match
-	ProofRefs []string `json:"proof_refs,omitempty"`
-	TypeRefs  []string `json:"type_refs,omitempty"`
+	return json.NewEncoder(w).Encode(refs)
 }

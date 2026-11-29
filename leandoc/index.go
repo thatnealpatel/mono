@@ -22,6 +22,7 @@ import (
 type catalog struct {
 	root    string
 	indexes []*indexing.Index // nearest first
+	project *indexing.Index
 }
 
 func openCatalog(ctx context.Context, root string, stderr io.Writer) (*catalog, error) {
@@ -51,6 +52,9 @@ func openCatalog(ctx context.Context, root string, stderr io.Writer) (*catalog, 
 			return nil, fmt.Errorf("%s: %w", c.kind, err)
 		}
 		cat.indexes = append(cat.indexes, ix)
+		if c.kind == "project" {
+			cat.project = ix
+		}
 	}
 	return cat, nil
 }

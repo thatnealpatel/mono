@@ -3,7 +3,7 @@ module patel.codes/leandoc
 go 1.27.1
 
 require (
-	patel.codes/indexing v0.0.3
+	patel.codes/indexing v0.0.4
 	patel.codes/render v0.0.2
 )
 

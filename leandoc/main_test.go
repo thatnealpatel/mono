@@ -16,7 +16,11 @@ func TestCLIUsage(t *testing.T) {
 	}{
 		{"Help", []string{"help"}, 0},
 		{"NoArgs", nil, 2},
-		{"VerboseOnly", []string{"-v"}, 2},
+		{"NoCommand", []string{"Nat.add_comm"}, 2},
+		{"QueryNoWords", []string{"query", "-v"}, 2},
+		{"DeclNoSymbol", []string{"decl"}, 2},
+		{"RefsNoDirection", []string{"refs", "Nat.add_comm"}, 2},
+		{"RefsBadDirection", []string{"refs", "of", "Nat.add_comm"}, 2},
 		{"DirOnly", []string{"-C"}, 2},
 		{"DirNoQuery", []string{"-C", "."}, 2},
 	}
@@ -35,18 +39,6 @@ func TestCLIUsage(t *testing.T) {
 				t.Errorf("stdout = %q, want empty", stdout.String())
 			}
 		})
-	}
-}
-
-func TestCLIQueryNotHelp(t *testing.T) {
-	t.Chdir(t.TempDir())
-
-	var stdout, stderr bytes.Buffer
-	if got, want := cli(t.Context(), []string{"-help"}, &stdout, &stderr), 1; got != want {
-		t.Errorf("status = %d, want %d", got, want)
-	}
-	if !strings.Contains(stderr.String(), "no lean-toolchain") {
-		t.Errorf("stderr = %q, want a project root error", stderr.String())
 	}
 }
 
@@ -76,7 +68,7 @@ func TestCLIDir(t *testing.T) {
 			t.Chdir(tt.wd)
 
 			var stdout, stderr bytes.Buffer
-			if got, want := cli(t.Context(), []string{"-C", tt.dir, "Nat.add_comm"}, &stdout, &stderr), 1; got != want {
+			if got, want := cli(t.Context(), []string{"-C", tt.dir, "decl", "Nat.add_comm"}, &stdout, &stderr), 1; got != want {
 				t.Errorf("status = %d, want %d", got, want)
 			}
 			if got, want := stderr.String(), tt.msg; !strings.HasPrefix(got, want) {

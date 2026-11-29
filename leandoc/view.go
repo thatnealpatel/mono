@@ -369,7 +369,7 @@ func (v *viewer) pick(q string) ([]node, error) {
 			}
 		}
 	}
-	if isIdentQuery(q) {
+	if !strings.ContainsAny(q, " \t\n\r") {
 		env, err := v.cat.lookup(q)
 		if err != nil {
 			return nil, err
