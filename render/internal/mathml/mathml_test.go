@@ -329,6 +329,56 @@ func TestRenderCommandsWithArguments(t *testing.T) {
 	}
 }
 
+func TestRenderNativeElements(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		expr string
+		want string
+	}{
+		{name: "Check", expr: `\check x`, want: `<mover><mrow><mi>x</mi></mrow><mo>ˇ</mo></mover>`},
+		{name: "Breve", expr: `\breve x`, want: `<mover><mrow><mi>x</mi></mrow><mo>˘</mo></mover>`},
+		{name: "Acute", expr: `\acute x`, want: `<mover><mrow><mi>x</mi></mrow><mo>´</mo></mover>`},
+		{name: "Grave", expr: "\\grave x", want: "<mover><mrow><mi>x</mi></mrow><mo>`</mo></mover>"},
+		{name: "Overbrace", expr: `\overbrace{ab}`, want: `<mover accent="true"><mrow><mi>a</mi><mi>b</mi></mrow><mo stretchy="true">⏞</mo></mover>`},
+		{name: "OverbraceLabel", expr: `\overbrace{ab}^n`, want: `<mover><mover accent="true"><mrow><mi>a</mi><mi>b</mi></mrow><mo stretchy="true">⏞</mo></mover><mi>n</mi></mover>`},
+		{name: "OverRightArrow", expr: `\overrightarrow{AB}`, want: `<mover accent="true"><mrow><mi>A</mi><mi>B</mi></mrow><mo stretchy="true">→</mo></mover>`},
+		{name: "XRightArrow", expr: `\xrightarrow{f}`, want: `<mover><mo stretchy="true">→</mo><mrow><mi>f</mi></mrow></mover>`},
+		{name: "XLeftArrowBelow", expr: `\xleftarrow[g]{f}`, want: `<munderover><mo stretchy="true">←</mo><mrow><mi>g</mi></mrow><mrow><mi>f</mi></mrow></munderover>`},
+		{name: "Overset", expr: `\overset{\text{def}}{=}`, want: `<mover><mo>=</mo><mtext>def</mtext></mover>`},
+		{name: "Underset", expr: `\underset{x}{y}`, want: `<munder><mi>y</mi><mi>x</mi></munder>`},
+		{name: "Stackrel", expr: `\stackrel{?}{=}`, want: `<mover><mo>=</mo><mo>?</mo></mover>`},
+		{name: "Enspace", expr: `a\enspace b`, want: `<mrow><mi>a</mi><mspace width="0.5em"/><mspace width="0.25em"/><mi>b</mi></mrow>`},
+		{name: "ControlSpace", expr: `a\ b`, want: `<mrow><mi>a</mi><mspace width="0.3333em"/><mi>b</mi></mrow>`},
+		{name: "Hspace", expr: `a\hspace{0.50em}b`, want: `<mrow><mi>a</mi><mspace width="0.5em"/><mi>b</mi></mrow>`},
+		{name: "HspaceOtherUnit", expr: `\hspace{1cm}`, want: `<merror><mtext>\hspace</mtext></merror><mrow><mn>1</mn><mi>c</mi><mi>m</mi></mrow>`},
+		{name: "Hphantom", expr: `\hphantom{x}`, want: `<mpadded height="0em" depth="0em"><mphantom><mi>x</mi></mphantom></mpadded>`},
+		{name: "Vphantom", expr: `\vphantom{x}`, want: `<mpadded width="0em"><mphantom><mi>x</mi></mphantom></mpadded>`},
+		{name: "Dbinom", expr: `\dbinom nk`, want: `<mrow><mo>(</mo><mfrac linethickness="0"><mi>n</mi><mi>k</mi></mfrac><mo>)</mo></mrow>`},
+		{name: "Tbinom", expr: `\tbinom nk`, want: `<mrow><mo>(</mo><mfrac linethickness="0"><mi>n</mi><mi>k</mi></mfrac><mo>)</mo></mrow>`},
+		{name: "Matrix", expr: `\begin{matrix}a&b\end{matrix}`, want: `<mtable><mtr><mtd><mi>a</mi></mtd><mtd><mi>b</mi></mtd></mtr></mtable>`},
+		{name: "Pmatrix", expr: `\begin{pmatrix}a&b\\c&d\end{pmatrix}`, want: `<mrow><mo>(</mo><mtable><mtr><mtd><mi>a</mi></mtd><mtd><mi>b</mi></mtd></mtr><mtr><mtd><mi>c</mi></mtd><mtd><mi>d</mi></mtd></mtr></mtable><mo>)</mo></mrow>`},
+		{name: "Bmatrix", expr: `\begin{bmatrix}a\end{bmatrix}`, want: `<mrow><mo>[</mo><mtable><mtr><mtd><mi>a</mi></mtd></mtr></mtable><mo>]</mo></mrow>`},
+		{name: "Vmatrix", expr: `\begin{vmatrix}a\end{vmatrix}`, want: `<mrow><mo>|</mo><mtable><mtr><mtd><mi>a</mi></mtd></mtr></mtable><mo>|</mo></mrow>`},
+		{name: "Rm", expr: `{\rm d}x`, want: `<mrow><mi mathvariant="normal">d</mi><mi>x</mi></mrow>`},
+		{name: "RmScope", expr: `x\rm dy`, want: `<mrow><mi>x</mi><mrow><mi mathvariant="normal">d</mi><mi mathvariant="normal">y</mi></mrow></mrow>`},
+		{name: "RmGreek", expr: `{\rm\alpha}`, want: `<mi>α</mi>`},
+		{name: "RmInsideMathbf", expr: `\mathbf{a{\rm b}}`, want: `<mrow><mi>𝐚</mi><mi mathvariant="normal">b</mi></mrow>`},
+		{name: "Mathtt", expr: `\mathtt{Az1}`, want: `<mrow><mi>𝙰</mi><mi>𝚣</mi><mn>𝟷</mn></mrow>`},
+		{name: "Boldsymbol", expr: `\boldsymbol{x\alpha\varphi\Gamma1}`, want: `<mrow><mi>𝒙</mi><mi>𝜶</mi><mi>𝝋</mi><mi>𝚪</mi><mn>𝟏</mn></mrow>`},
+		{name: "MathbfGreek", expr: `\mathbf{\alpha}`, want: `<mrow><mi>α</mi></mrow>`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := Render(test.expr, false)
+			if err != nil {
+				t.Fatalf("Render: %v", err)
+			}
+			if want := "<math>" + test.want + "</math>"; got != want {
+				t.Errorf("got %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 func TestRenderTriangleright(t *testing.T) {
 	const operator = `<mo form="infix" fence="false" separator="false" stretchy="false" lspace="0em" rspace="0em">▷</mo>`
 	const space = `<mspace width="0.2222em"/>`
@@ -395,6 +445,11 @@ func TestRenderBigDelimiter(t *testing.T) {
 		{name: "MiddleBar", expr: `a\Big|b`, want: `<math><mrow><mi>a</mi><mo fence="true" stretchy="true" lspace="0em" rspace="0em" minsize="1.623em" maxsize="1.623em">|</mo><mi>b</mi></mrow></math>`},
 		{name: "Braced", expr: `\Big{(}x\Big{)}`, want: `<math><mrow><mo fence="true" stretchy="true" lspace="0em" rspace="0em" minsize="1.623em" maxsize="1.623em">(</mo><mi>x</mi><mo fence="true" stretchy="true" lspace="0em" rspace="0em" minsize="1.623em" maxsize="1.623em">)</mo></mrow></math>`},
 		{name: "Vertical", expr: `\Big\Vert`, want: `<math><mo fence="true" stretchy="true" lspace="0em" rspace="0em" minsize="1.623em" maxsize="1.623em">‖</mo></math>`},
+		{name: "Small", expr: `\big(`, want: `<math><mo fence="true" stretchy="true" lspace="0em" rspace="0em" minsize="1.2em" maxsize="1.2em">(</mo></math>`},
+		{name: "Larger", expr: `\bigg(`, want: `<math><mo fence="true" stretchy="true" lspace="0em" rspace="0em" minsize="2.047em" maxsize="2.047em">(</mo></math>`},
+		{name: "Largest", expr: `\Bigg(`, want: `<math><mo fence="true" stretchy="true" lspace="0em" rspace="0em" minsize="2.471em" maxsize="2.471em">(</mo></math>`},
+		{name: "Sides", expr: `\Bigl(x\Biggr]`, want: `<math><mrow><mo fence="true" form="prefix" stretchy="true" minsize="1.623em" maxsize="1.623em">(</mo><mi>x</mi><mo fence="true" form="postfix" stretchy="true" minsize="2.471em" maxsize="2.471em">]</mo></mrow></math>`},
+		{name: "SideClasses", expr: `\biggl(\mathrel{R}\biggr)`, want: `<math><mrow><mo fence="true" form="prefix" stretchy="true" minsize="2.047em" maxsize="2.047em">(</mo><mo form="infix" fence="false" separator="false" stretchy="false" lspace="0em" rspace="0em">R</mo><mo fence="true" form="postfix" stretchy="true" minsize="2.047em" maxsize="2.047em">)</mo></mrow></math>`},
 		{name: "Arrow", expr: `\Big\uparrow`, want: `<math><mo fence="true" stretchy="true" lspace="0em" rspace="0em" minsize="1.623em" maxsize="1.623em">↑</mo></math>`},
 	}
 	for _, test := range tests {
@@ -608,8 +663,16 @@ func TestRenderMovableLimits(t *testing.T) {
 	for _, op := range []struct {
 		name, text, large string
 	}{
+		{`\lim`, "lim", "false"},
 		{`\limsup`, "lim\u2009sup", "false"},
 		{`\liminf`, "lim\u2009inf", "false"},
+		{`\sup`, "sup", "false"},
+		{`\inf`, "inf", "false"},
+		{`\max`, "max", "false"},
+		{`\min`, "min", "false"},
+		{`\det`, "det", "false"},
+		{`\Pr`, "Pr", "false"},
+		{`\operatorname*{argmax}`, "argmax", "false"},
 		{`\bigoplus`, "⨁", "true"},
 		{`\bigotimes`, "⨂", "true"},
 		{`\bigcap`, "⋂", "true"},

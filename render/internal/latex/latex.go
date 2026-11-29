@@ -93,7 +93,7 @@ func (p *parser) parseUntil(stop rune) ([]Node, error) {
 	var nodes []Node
 	for p.pos < len(p.input) {
 		if stop != 0 && p.input[p.pos] == stop {
-			return nodes, nil
+			return scopeDeclarations(nodes), nil
 		}
 		node, err := p.parseItem()
 		if err != nil {
@@ -110,7 +110,7 @@ func (p *parser) parseUntil(stop rune) ([]Node, error) {
 	if stop != 0 {
 		return nil, fmt.Errorf("missing %q", stop)
 	}
-	return nodes, nil
+	return scopeDeclarations(nodes), nil
 }
 
 func (p *parser) parseItem() (Node, error) {
@@ -189,6 +189,23 @@ func (p *parser) parseCommand() (Node, error) {
 		p.pos++
 	}
 	name := `\` + string(p.input[start:p.pos])
+	if name == `\operatorname` && p.pos < len(p.input) && p.input[p.pos] == '*' {
+		p.pos++
+		name += "*"
+	}
+	if isBigDelimiter(name) {
+		delimiter, err := p.parseDelimiter(name)
+		if err != nil {
+			return nil, err
+		}
+		return Command{Name: name, Args: [][]Node{{Operator(delimiter)}}}, nil
+	}
+	if isDeclaration(name) {
+		// The scope is set once the enclosing list is
+		// parsed; see scopeDeclarations.
+		p.skipSpaces()
+		return Command{Name: name}, nil
+	}
 
 	switch name {
 	case `\left`:
@@ -199,12 +216,6 @@ func (p *parser) parseCommand() (Node, error) {
 		return p.parseEnv()
 	case `\end`:
 		return nil, errors.New(`unexpected \end without \begin`)
-	case `\bigl`, `\bigr`, `\Big`:
-		delimiter, err := p.parseDelimiter(name)
-		if err != nil {
-			return nil, err
-		}
-		return Command{Name: name, Args: [][]Node{{Operator(delimiter)}}}, nil
 	case `\middle`:
 		return nil, errors.New(`unexpected \middle without \left`)
 	}
@@ -214,7 +225,7 @@ func (p *parser) parseCommand() (Node, error) {
 		return Command{Name: name}, nil
 	}
 	cmd := Command{Name: name}
-	if name == `\sqrt` && p.pos < len(p.input) && p.input[p.pos] == '[' {
+	if hasOptArg(name) && p.pos < len(p.input) && p.input[p.pos] == '[' {
 		p.pos++
 		arg, err := p.parseUntil(']')
 		if err != nil {
@@ -260,6 +271,56 @@ func (p *parser) parseDelimiter(name string) (string, error) {
 	return delimiter, nil
 }
 
+func isBigDelimiter(name string) bool {
+	switch name {
+	case `\big`, `\Big`, `\bigg`, `\Bigg`,
+		`\bigl`, `\Bigl`, `\biggl`, `\Biggl`,
+		`\bigr`, `\Bigr`, `\biggr`, `\Biggr`:
+		return true
+	default:
+		return false
+	}
+}
+
+// isDeclaration reports commands like \rm that apply to
+// the rest of their group instead of to an argument.
+func isDeclaration(name string) bool {
+	return name == `\rm`
+}
+
+// scopeDeclarations gives each declaration the nodes
+// that follow it as its argument. As in TeX, a table
+// cell or row ends the scope.
+func scopeDeclarations(nodes []Node) []Node {
+	for i, node := range nodes {
+		command, ok := node.(Command)
+		if !ok || !isDeclaration(command.Name) || command.Args != nil {
+			continue
+		}
+		end := i + 1
+		for end < len(nodes) && !endsCell(nodes[end]) {
+			end++
+		}
+		command.Args = [][]Node{scopeDeclarations(nodes[i+1 : end])}
+		return append(append(nodes[:i:i], command), scopeDeclarations(nodes[end:])...)
+	}
+	return nodes
+}
+
+func endsCell(node Node) bool {
+	operator, ok := node.(Operator)
+	return ok && (operator == "&" || operator == `\\`)
+}
+
+func hasOptArg(name string) bool {
+	switch name {
+	case `\sqrt`, `\xrightarrow`, `\xleftarrow`:
+		return true
+	default:
+		return false
+	}
+}
+
 func isDelimiter(delimiter string) bool {
 	switch delimiter {
 	case "(", ")", "[", "]", "|", ".", "/", "<", ">",
@@ -300,13 +361,15 @@ func (p *parser) parseCommandArg(name string) ([]Node, error) {
 
 func commandArgCount(name string) (int, bool) {
 	switch name {
-	case `\frac`, `\dfrac`, `\tfrac`, `\binom`:
+	case `\frac`, `\dfrac`, `\tfrac`, `\binom`, `\dbinom`, `\tbinom`, `\overset`, `\underset`, `\stackrel`:
 		return 2, true
 	case `\sqrt`, `\overline`, `\underline`, `\underbrace`, `\hat`, `\widehat`, `\boxed`, `\phantom`, `\xmapsto`,
 		`\bar`, `\vec`, `\dot`, `\ddot`, `\tilde`, `\widetilde`, `\text`, `\textit`,
 		`\textbf`, `\textmd`, `\textrm`, `\texttt`, `\mathrm`, `\mathbf`, `\mathit`,
 		`\operatorname`, `\mathcal`, `\mathscr`, `\mathbb`, `\mathfrak`, `\mathsf`, `\mathrel`, `\mathbin`, `\mod`, `\pmod`,
-		`\bmod`, `\eqref`, `\label`, `\tag`, `\substack`, `\not`, `\centernot`:
+		`\bmod`, `\eqref`, `\label`, `\tag`, `\substack`, `\not`, `\centernot`,
+		`\check`, `\breve`, `\acute`, `\grave`, `\overbrace`, `\overrightarrow`, `\xrightarrow`, `\xleftarrow`,
+		`\hphantom`, `\vphantom`, `\hspace`, `\mathtt`, `\boldsymbol`, `\operatorname*`:
 		return 1, true
 	default:
 		return 0, false
@@ -343,7 +406,7 @@ func (p *parser) parseDelimited() (Node, error) {
 			if err != nil {
 				return nil, err
 			}
-			return Delimited{Open: open, Close: close, Body: nodes}, nil
+			return Delimited{Open: open, Close: close, Body: scopeDeclarations(nodes)}, nil
 		}
 		node, err := p.parseItem()
 		if err != nil {
@@ -399,7 +462,7 @@ func (p *parser) parseEnv() (Node, error) {
 	for p.pos < len(p.input) {
 		if p.hasPrefix(end) {
 			p.pos += len([]rune(end))
-			return Env{Name: name, Body: nodes}, nil
+			return Env{Name: name, Body: scopeDeclarations(nodes)}, nil
 		}
 		node, err := p.parseItem()
 		if err != nil {

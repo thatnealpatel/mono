@@ -113,7 +113,7 @@ func TestParseUnknownCommand(t *testing.T) {
 }
 
 func TestParseRejectsMalformedInput(t *testing.T) {
-	for _, expr := range []string{`\frac{x}`, `{x`, `x^`, `\left(x`, `\middle|`, `\begin{cases}x`, `\Big x`, `\Big\alpha`, `\left\alpha x\right)`, `\left(x\right\beta`, `\mathrel`, `\mathbin`, `\mathscr`, `\widetilde`, `\widehat`, `\texttt`, `\phantom`, `\mathsf`} {
+	for _, expr := range []string{`\frac{x}`, `{x`, `x^`, `\left(x`, `\middle|`, `\begin{cases}x`, `\Big x`, `\Big\alpha`, `\left\alpha x\right)`, `\left(x\right\beta`, `\mathrel`, `\mathbin`, `\mathscr`, `\widetilde`, `\widehat`, `\texttt`, `\phantom`, `\mathsf`, `\big x`, `\Biggr\alpha`, `\overset{a}`, `\hphantom`, `\xrightarrow[a]`} {
 		_, err := Parse(expr)
 		if !errors.Is(err, ErrInvalid) {
 			t.Errorf("Parse(%q) error = %v, want ErrInvalid", expr, err)
@@ -133,6 +133,61 @@ func TestParseLimitOperators(t *testing.T) {
 				t.Errorf("Parse(%q) = %#v, want %#v", name+scripts+`x`, nodes, want)
 			}
 		}
+	}
+}
+
+func TestParseDeclarations(t *testing.T) {
+	rm := func(nodes ...Node) Command { return Command{Name: `\rm`, Args: [][]Node{nodes}} }
+	for _, test := range []struct {
+		expr string
+		want []Node
+	}{
+		{expr: `{\rm d}x`, want: []Node{rm(Letter("d")), Letter("x")}},
+		{expr: `a\rm bc`, want: []Node{Letter("a"), rm(Letter("b"), Letter("c"))}},
+		{expr: `\rm{a}b`, want: []Node{rm(Letter("a"), Letter("b"))}},
+		{expr: `{\rm}`, want: []Node{Command{Name: `\rm`, Args: [][]Node{{}}}}},
+		{expr: `\left(\rm a\right)b`, want: []Node{Delimited{Open: "(", Close: ")", Body: []Node{rm(Letter("a"))}}, Letter("b")}},
+		{
+			expr: `\begin{matrix}\rm a&b\\c\end{matrix}`,
+			want: []Node{Env{Name: "matrix", Body: []Node{rm(Letter("a")), Operator("&"), Letter("b"), Operator(`\\`), Letter("c")}}},
+		},
+	} {
+		t.Run(test.expr, func(t *testing.T) {
+			got, err := Parse(test.expr)
+			if err != nil {
+				t.Fatalf("Parse: %v", err)
+			}
+			if !reflect.DeepEqual(got, test.want) {
+				t.Errorf("got %#v, want %#v", got, test.want)
+			}
+		})
+	}
+}
+
+func TestParseCommandVariants(t *testing.T) {
+	for _, test := range []struct {
+		expr string
+		want []Node
+	}{
+		{expr: `\operatorname*{f}`, want: []Node{Command{Name: `\operatorname*`, Args: [][]Node{{Letter("f")}}}}},
+		{expr: `\xrightarrow{f}`, want: []Node{Command{Name: `\xrightarrow`, Args: [][]Node{{Letter("f")}}}}},
+		{
+			expr: `\xleftarrow[g]{f}`,
+			want: []Node{Command{Name: `\xleftarrow`, Args: [][]Node{{Letter("f")}}, OptArgs: [][]Node{{Letter("g")}}}},
+		},
+		{expr: `\overset{a}{=}`, want: []Node{Command{Name: `\overset`, Args: [][]Node{{Letter("a")}, {Operator("=")}}}}},
+		{expr: `\Biggl(`, want: []Node{Command{Name: `\Biggl`, Args: [][]Node{{Operator("(")}}}}},
+		{expr: `\big\lvert`, want: []Node{Command{Name: `\big`, Args: [][]Node{{Operator(`\lvert`)}}}}},
+	} {
+		t.Run(test.expr, func(t *testing.T) {
+			got, err := Parse(test.expr)
+			if err != nil {
+				t.Fatalf("Parse: %v", err)
+			}
+			if !reflect.DeepEqual(got, test.want) {
+				t.Errorf("got %#v, want %#v", got, test.want)
+			}
+		})
 	}
 }
 

@@ -3,6 +3,8 @@ package mathml
 import (
 	"bytes"
 	"html"
+	"strconv"
+	"strings"
 
 	"patel.codes/render/internal/latex"
 )
@@ -27,6 +29,8 @@ func Render(expr string, display bool) (string, error) {
 type writer struct {
 	bytes.Buffer
 	style mathStyle
+	// upright is set inside \rm.
+	upright bool
 }
 
 type mathStyle uint8
@@ -103,7 +107,13 @@ func (w *writer) node(node latex.Node) {
 	case latex.List:
 		w.nodes(node)
 	case latex.Letter:
-		w.element("mi", string(node))
+		if w.upright {
+			w.raw(`<mi mathvariant="normal">`)
+			w.text(string(node))
+			w.raw("</mi>")
+		} else {
+			w.element("mi", string(node))
+		}
 	case latex.Number:
 		w.element("mn", string(node))
 	case latex.Operator:
@@ -116,9 +126,9 @@ func (w *writer) node(node latex.Node) {
 			w.raw(`</mover>`)
 			return
 		}
-		if command, ok := underbraceBase(node.Base); ok {
+		if command, ok := braceBase(node.Base); ok {
 			w.raw("<mover>")
-			w.underbrace(command.Args)
+			w.brace(command)
 			w.script(node.Script)
 			w.raw("</mover>")
 			return
@@ -135,9 +145,9 @@ func (w *writer) node(node latex.Node) {
 			w.raw(`</munder>`)
 			return
 		}
-		if command, ok := underbraceBase(node.Base); ok {
+		if command, ok := braceBase(node.Base); ok {
 			w.raw("<munder>")
-			w.underbrace(command.Args)
+			w.brace(command)
 			w.script(node.Script)
 			w.raw("</munder>")
 			return
@@ -155,9 +165,9 @@ func (w *writer) node(node latex.Node) {
 			w.raw(`</munderover>`)
 			return
 		}
-		if command, ok := underbraceBase(node.Base); ok {
+		if command, ok := braceBase(node.Base); ok {
 			w.raw("<munderover>")
-			w.underbrace(command.Args)
+			w.brace(command)
 			w.script(node.Sub)
 			w.script(node.Sup)
 			w.raw("</munderover>")
@@ -292,10 +302,18 @@ func classifyAtom(node latex.Node) atomClass {
 		if commandIsBinary(node.Name) {
 			return atomBinary
 		}
+		if _, form, ok := bigDelimiter(node.Name); ok {
+			switch form {
+			case "prefix":
+				return atomOpen
+			case "postfix":
+				return atomClose
+			}
+		}
 		switch node.Name {
-		case `\langle`, `\lfloor`, `\lceil`, `\lVert`, `\lvert`, `\lbrace`, `\bigl`, `\{`:
+		case `\langle`, `\lfloor`, `\lceil`, `\lVert`, `\lvert`, `\lbrace`, `\{`:
 			return atomOpen
-		case `\rangle`, `\rfloor`, `\rceil`, `\rVert`, `\rvert`, `\rbrace`, `\bigr`, `\}`:
+		case `\rangle`, `\rfloor`, `\rceil`, `\rVert`, `\rvert`, `\rbrace`, `\}`:
 			return atomClose
 		}
 	}
@@ -369,10 +387,13 @@ func isMathSpace(node latex.Node) bool {
 	case latex.Space:
 		return true
 	case latex.Command:
-		return node.Name == `\quad` || node.Name == `\qquad`
+		switch node.Name {
+		case `\quad`, `\qquad`, `\enspace`, `\hspace`:
+			return true
+		}
 	case latex.Operator:
 		switch string(node) {
-		case `\,`, `\;`, `\:`, `\!`:
+		case `\,`, `\;`, `\:`, `\!`, `\ `:
 			return true
 		}
 	}
@@ -482,7 +503,8 @@ func (w *writer) relationNucleus(node latex.Node) {
 
 func commandIsOperator(name string) bool {
 	switch name {
-	case `\sum`, `\prod`, `\int`, `\oint`, `\iint`, `\iiint`, `\bigcup`, `\bigsqcup`, `\limsup`, `\liminf`,
+	case `\sum`, `\prod`, `\int`, `\oint`, `\iint`, `\iiint`, `\bigcup`, `\bigsqcup`,
+		`\lim`, `\limsup`, `\liminf`, `\sup`, `\inf`, `\det`, `\Pr`, `\operatorname*`,
 		`\bigoplus`, `\bigotimes`, `\bigcap`, `\bigvee`, `\bigwedge`, `\coprod`,
 		`\gcd`, `\log`, `\sin`, `\cos`, `\exp`, `\ln`, `\min`, `\max`, `\deg`, `\dim`, `\ker`, `\operatorname`:
 		return true
@@ -515,7 +537,7 @@ func commandIsRelation(name string) bool {
 		`\hookrightarrow`, `\hookleftarrow`, `\twoheadrightarrow`, `\rightarrowtail`, `\rightleftharpoons`,
 		`\rightsquigarrow`, `\leftsquigarrow`, `\mapsto`, `\longmapsto`, `\Rightarrow`,
 		`\Longrightarrow`, `\implies`, `\Leftarrow`, `\Longleftarrow`, `\impliedby`, `\Leftrightarrow`,
-		`\Longleftrightarrow`, `\iff`:
+		`\Longleftrightarrow`, `\iff`, `\stackrel`:
 		return true
 	default:
 		return false
@@ -531,7 +553,18 @@ func limitOperatorBase(node latex.Node) bool {
 	case latex.SubSup:
 		return limitOperatorBase(node.Base)
 	case latex.Command:
-		return node.Name == `\limsup` || node.Name == `\liminf` || isBigOperator(node.Name)
+		return isLimitFunction(node.Name) || isBigOperator(node.Name)
+	default:
+		return false
+	}
+}
+
+// isLimitFunction reports named functions that take
+// limits in display style.
+func isLimitFunction(name string) bool {
+	switch name {
+	case `\lim`, `\limsup`, `\liminf`, `\sup`, `\inf`, `\max`, `\min`, `\det`, `\Pr`, `\operatorname*`:
+		return true
 	default:
 		return false
 	}
@@ -574,9 +607,9 @@ func limitOperatorSpaces(classes []atomClass, index int, initial atomClass) (str
 	return left, right
 }
 
-func underbraceBase(node latex.Node) (latex.Command, bool) {
+func braceBase(node latex.Node) (latex.Command, bool) {
 	command, ok := node.(latex.Command)
-	return command, ok && command.Name == `\underbrace`
+	return command, ok && (command.Name == `\underbrace` || command.Name == `\overbrace`)
 }
 
 func (w *writer) element(name, text string) {
@@ -586,6 +619,10 @@ func (w *writer) element(name, text string) {
 }
 
 func (w *writer) operator(op string) {
+	if op == `\ ` {
+		w.raw(`<mspace width="0.3333em"/>`)
+		return
+	}
 	if replacement, ok := special(op); ok {
 		if replacement != "" {
 			w.element("mo", replacement)
@@ -626,9 +663,9 @@ func (w *writer) command(command latex.Command) {
 		w.raw("<mfrac>")
 		w.fractionArguments(command.Name, command.Args)
 		w.raw("</mfrac>")
-	case `\binom`:
+	case `\binom`, `\dbinom`, `\tbinom`:
 		w.raw(`<mrow><mo>(</mo><mfrac linethickness="0">`)
-		w.fractionArguments(`\frac`, command.Args)
+		w.fractionArguments(strings.Replace(command.Name, "binom", "frac", 1), command.Args)
 		w.raw("</mfrac><mo>)</mo></mrow>")
 	case `\sqrt`:
 		if len(command.OptArgs) > 0 {
@@ -641,16 +678,16 @@ func (w *writer) command(command latex.Command) {
 			w.arguments(command.Args)
 			w.raw("</msqrt>")
 		}
-	case `\bigl`, `\bigr`:
-		form := "prefix"
-		if command.Name == `\bigr` {
-			form = "postfix"
+	case `\big`, `\Big`, `\bigg`, `\Bigg`,
+		`\bigl`, `\Bigl`, `\biggl`, `\Biggl`,
+		`\bigr`, `\Bigr`, `\biggr`, `\Biggr`:
+		size, form, _ := bigDelimiter(command.Name)
+		if form == "" {
+			w.raw(`<mo fence="true" stretchy="true" lspace="0em" rspace="0em"`)
+		} else {
+			w.raw(`<mo fence="true" form="` + form + `" stretchy="true"`)
 		}
-		w.raw(`<mo fence="true" form="` + form + `" stretchy="true" minsize="1.2em" maxsize="1.2em">`)
-		w.delimiterArguments(command.Args)
-		w.raw("</mo>")
-	case `\Big`:
-		w.raw(`<mo fence="true" stretchy="true" lspace="0em" rspace="0em" minsize="1.623em" maxsize="1.623em">`)
+		w.raw(` minsize="` + size + `" maxsize="` + size + `">`)
 		w.delimiterArguments(command.Args)
 		w.raw("</mo>")
 	case `\middle`:
@@ -667,11 +704,58 @@ func (w *writer) command(command latex.Command) {
 		w.raw("<mphantom>")
 		w.arguments(command.Args)
 		w.raw("</mphantom>")
+	case `\hphantom`:
+		w.raw(`<mpadded height="0em" depth="0em"><mphantom>`)
+		w.arguments(command.Args)
+		w.raw("</mphantom></mpadded>")
+	case `\vphantom`:
+		w.raw(`<mpadded width="0em"><mphantom>`)
+		w.arguments(command.Args)
+		w.raw("</mphantom></mpadded>")
+	case `\enspace`:
+		w.raw(`<mspace width="0.5em"/>`)
+	case `\hspace`:
+		if width, ok := emLength(command.Args[0]); ok {
+			w.raw(`<mspace width="` + width + `"/>`)
+		} else {
+			w.unknown(command)
+		}
 	case `\xmapsto`:
 		w.raw(`<mover><mo stretchy="true">⟼</mo><mrow>`)
 		w.scriptArguments(command.Args)
 		w.raw("</mrow></mover>")
-	case `\overline`, `\bar`, `\hat`, `\vec`, `\dot`, `\ddot`, `\tilde`:
+	case `\xrightarrow`, `\xleftarrow`:
+		arrow := "→"
+		if command.Name == `\xleftarrow` {
+			arrow = "←"
+		}
+		if len(command.OptArgs) > 0 {
+			w.raw(`<munderover><mo stretchy="true">` + arrow + `</mo><mrow>`)
+			w.scriptArguments(command.OptArgs)
+			w.raw("</mrow><mrow>")
+		} else {
+			w.raw(`<mover><mo stretchy="true">` + arrow + `</mo><mrow>`)
+		}
+		w.scriptArguments(command.Args)
+		if len(command.OptArgs) > 0 {
+			w.raw("</mrow></munderover>")
+		} else {
+			w.raw("</mrow></mover>")
+		}
+	case `\overset`, `\stackrel`, `\underset`:
+		element := "mover"
+		if command.Name == `\underset` {
+			element = "munder"
+		}
+		w.raw("<" + element + ">")
+		w.nodes(command.Args[1])
+		w.script(latex.List(command.Args[0]))
+		w.raw("</" + element + ">")
+	case `\overrightarrow`:
+		w.raw(`<mover accent="true">`)
+		w.arguments(command.Args)
+		w.raw(`<mo stretchy="true">→</mo></mover>`)
+	case `\overline`, `\bar`, `\hat`, `\vec`, `\dot`, `\ddot`, `\tilde`, `\check`, `\breve`, `\acute`, `\grave`:
 		accent := mapAccent(command.Name)
 		w.raw("<mover><mrow>")
 		w.arguments(command.Args)
@@ -692,8 +776,8 @@ func (w *writer) command(command latex.Command) {
 		w.raw("<munder><mrow>")
 		w.arguments(command.Args)
 		w.raw("</mrow><mo>_</mo></munder>")
-	case `\underbrace`:
-		w.underbrace(command.Args)
+	case `\underbrace`, `\overbrace`:
+		w.brace(command)
 	case `\textit`:
 		w.raw(`<mtext mathvariant="italic">`)
 		w.textArguments(command.Args)
@@ -726,6 +810,15 @@ func (w *writer) command(command latex.Command) {
 		w.mathVariant(command.Args, italic)
 	case `\mathfrak`:
 		w.mathVariant(command.Args, fraktur)
+	case `\mathtt`:
+		w.mathVariant(command.Args, monospace)
+	case `\boldsymbol`:
+		w.mathVariant(command.Args, boldItalic)
+	case `\rm`:
+		previous := w.upright
+		w.upright = true
+		w.arguments(command.Args)
+		w.upright = previous
 	case `\triangle`, `\neg`, `\Box`, `\Diamond`:
 		value, _ := namedOperator(command.Name)
 		w.raw(`<mo lspace="0em" rspace="0em">`)
@@ -741,12 +834,17 @@ func (w *writer) command(command latex.Command) {
 		}
 		value, _ := special(command.Name)
 		w.raw(`<mo fence="true" form="` + form + `" stretchy="false" lspace="0em" rspace="0em">` + value + `</mo>`)
-	case `\limsup`, `\liminf`:
+	case `\lim`, `\limsup`, `\liminf`, `\sup`, `\inf`, `\max`, `\min`, `\det`, `\Pr`, `\operatorname*`:
 		w.raw(`<mo form="prefix" largeop="false" movablelimits="true" lspace="0em" rspace="0em">`)
-		if command.Name == `\limsup` {
+		switch command.Name {
+		case `\limsup`:
 			w.text("lim\u2009sup")
-		} else {
+		case `\liminf`:
 			w.text("lim\u2009inf")
+		case `\operatorname*`:
+			w.textArguments(command.Args)
+		default:
+			w.text(command.Name[1:])
 		}
 		w.raw(`</mo>`)
 	case `\bigoplus`, `\bigotimes`, `\bigcap`, `\bigvee`, `\bigwedge`, `\coprod`:
@@ -761,7 +859,7 @@ func (w *writer) command(command latex.Command) {
 	case `\mod`, `\bmod`:
 		w.element("mo", "mod")
 		w.arguments(command.Args)
-	case `\gcd`, `\log`, `\sin`, `\cos`, `\exp`, `\ln`, `\min`, `\max`, `\deg`, `\dim`, `\ker`:
+	case `\gcd`, `\log`, `\sin`, `\cos`, `\exp`, `\ln`, `\deg`, `\dim`, `\ker`:
 		w.element("mo", command.Name[1:])
 		w.arguments(command.Args)
 	case `\pmod`:
@@ -786,22 +884,88 @@ func (w *writer) command(command latex.Command) {
 		} else if value, ok := special(command.Name); ok {
 			w.element("mo", value)
 		} else {
-			w.raw("<merror><mtext>")
-			w.text(command.Name)
-			w.raw("</mtext></merror>")
-			w.arguments(command.Args)
+			w.unknown(command)
 		}
 	}
 }
 
-func (w *writer) underbrace(args [][]latex.Node) {
-	w.raw(`<munder accentunder="true"><mrow>`)
-	for _, arg := range args {
+func (w *writer) unknown(command latex.Command) {
+	w.raw("<merror><mtext>")
+	w.text(command.Name)
+	w.raw("</mtext></merror>")
+	w.arguments(command.Args)
+}
+
+// emLength reports an argument such as 0.5em as an
+// MathML length. Other units are not converted.
+func emLength(nodes []latex.Node) (string, bool) {
+	var text strings.Builder
+	for _, node := range nodes {
+		switch node := node.(type) {
+		case latex.Number:
+			text.WriteString(string(node))
+		case latex.Letter:
+			text.WriteString(string(node))
+		case latex.Operator:
+			text.WriteString(string(node))
+		case latex.Space:
+		default:
+			return "", false
+		}
+	}
+	number, ok := strings.CutSuffix(text.String(), "em")
+	if !ok {
+		return "", false
+	}
+	width, err := strconv.ParseFloat(number, 64)
+	if err != nil || width < 0 {
+		return "", false
+	}
+	return strconv.FormatFloat(width, 'f', -1, 64) + "em", true
+}
+
+// bigDelimiter reports the size and form of commands
+// like \Bigl. The sizes follow plain TeX's 8.5pt,
+// 11.5pt, 14.5pt, and 17.5pt, scaled so \big is 1.2em.
+func bigDelimiter(name string) (size, form string, ok bool) {
+	base := name
+	switch {
+	case strings.HasSuffix(name, "l"):
+		base, form = name[:len(name)-1], "prefix"
+	case strings.HasSuffix(name, "r"):
+		base, form = name[:len(name)-1], "postfix"
+	}
+	switch base {
+	case `\big`:
+		size = "1.2em"
+	case `\Big`:
+		size = "1.623em"
+	case `\bigg`:
+		size = "2.047em"
+	case `\Bigg`:
+		size = "2.471em"
+	default:
+		return "", "", false
+	}
+	return size, form, true
+}
+
+func (w *writer) brace(command latex.Command) {
+	if command.Name == `\overbrace` {
+		w.raw(`<mover accent="true"><mrow>`)
+	} else {
+		w.raw(`<munder accentunder="true"><mrow>`)
+	}
+	for _, arg := range command.Args {
 		for _, node := range arg {
 			w.node(node)
 		}
 	}
-	w.raw(`</mrow><mo stretchy="true">⏟</mo></munder>`)
+	if command.Name == `\overbrace` {
+		w.raw(`</mrow><mo stretchy="true">⏞</mo></mover>`)
+	} else {
+		w.raw(`</mrow><mo stretchy="true">⏟</mo></munder>`)
+	}
 }
 
 func (w *writer) arguments(args [][]latex.Node) {
@@ -1057,6 +1221,12 @@ func variantNode(node latex.Node, transform func(rune) rune) latex.Node {
 		if commandSetsMathVariant(node.Name) {
 			return node
 		}
+		if value, ok := greek(node.Name); ok {
+			// Only \boldsymbol maps Greek letters.
+			if letter := variantNode(latex.Letter(value), transform); letter != latex.Letter(value) {
+				return letter
+			}
+		}
 		node.Args = variantArguments(node.Args, transform)
 		node.OptArgs = variantArguments(node.OptArgs, transform)
 		return node
@@ -1075,7 +1245,8 @@ func variantArguments(args [][]latex.Node, transform func(rune) rune) [][]latex.
 
 func commandSetsMathVariant(name string) bool {
 	switch name {
-	case `\mathcal`, `\mathscr`, `\mathbb`, `\mathfrak`, `\mathsf`, `\mathrm`, `\mathbf`, `\mathit`, `\operatorname`,
+	case `\mathcal`, `\mathscr`, `\mathbb`, `\mathfrak`, `\mathsf`, `\mathrm`, `\mathbf`, `\mathit`, `\mathtt`,
+		`\boldsymbol`, `\rm`, `\operatorname`, `\operatorname*`,
 		`\text`, `\textit`, `\textbf`, `\textmd`, `\textrm`, `\texttt`:
 		return true
 	default:
@@ -1086,6 +1257,20 @@ func commandSetsMathVariant(name string) bool {
 func (w *writer) environment(environment latex.Env) {
 	if environment.Name == "aligned" {
 		w.aligned(environment.Body)
+		return
+	}
+	switch environment.Name {
+	case "matrix":
+		w.matrix(environment.Body, "", "")
+		return
+	case "pmatrix":
+		w.matrix(environment.Body, "(", ")")
+		return
+	case "bmatrix":
+		w.matrix(environment.Body, "[", "]")
+		return
+	case "vmatrix":
+		w.matrix(environment.Body, "|", "|")
 		return
 	}
 	if environment.Name != "cases" {
@@ -1103,6 +1288,28 @@ func (w *writer) environment(environment latex.Env) {
 		w.raw("</mtr>")
 	}
 	w.raw("</mtable></mrow>")
+}
+
+func (w *writer) matrix(nodes []latex.Node, open, close string) {
+	if open != "" {
+		w.raw("<mrow>")
+		w.element("mo", open)
+	}
+	w.raw("<mtable>")
+	for _, row := range splitOnLineBreak(nodes) {
+		w.raw("<mtr>")
+		for _, column := range splitOnAmpersand(row) {
+			w.raw("<mtd>")
+			w.nodes(column)
+			w.raw("</mtd>")
+		}
+		w.raw("</mtr>")
+	}
+	w.raw("</mtable>")
+	if close != "" {
+		w.element("mo", close)
+		w.raw("</mrow>")
+	}
 }
 
 func (w *writer) aligned(nodes []latex.Node) {
@@ -1635,6 +1842,14 @@ func mapAccent(command string) string {
 		return "˙"
 	case `\ddot`:
 		return "¨"
+	case `\check`:
+		return "ˇ"
+	case `\breve`:
+		return "˘"
+	case `\acute`:
+		return "´"
+	case `\grave`:
+		return "`"
 	default:
 		return "~"
 	}
@@ -1761,6 +1976,53 @@ func doubleStruck(r rune) rune {
 		return 0x1D552 + (r - 'a')
 	case r >= '0' && r <= '9':
 		return 0x1D7D8 + (r - '0')
+	default:
+		return r
+	}
+}
+
+func monospace(r rune) rune {
+	switch {
+	case r >= 'A' && r <= 'Z':
+		return 0x1D670 + (r - 'A')
+	case r >= 'a' && r <= 'z':
+		return 0x1D68A + (r - 'a')
+	case r >= '0' && r <= '9':
+		return 0x1D7F6 + (r - '0')
+	default:
+		return r
+	}
+}
+
+// boldItalic follows \boldsymbol: Latin and lowercase
+// Greek letters are bold italic, while digits and
+// uppercase Greek are bold upright.
+func boldItalic(r rune) rune {
+	switch r {
+	case 'ϵ':
+		return 0x1D750
+	case 'ϑ':
+		return 0x1D751
+	case 'ϰ':
+		return 0x1D752
+	case 'ϕ':
+		return 0x1D753
+	case 'ϱ':
+		return 0x1D754
+	case 'ϖ':
+		return 0x1D755
+	}
+	switch {
+	case r >= 'A' && r <= 'Z':
+		return 0x1D468 + (r - 'A')
+	case r >= 'a' && r <= 'z':
+		return 0x1D482 + (r - 'a')
+	case r >= '0' && r <= '9':
+		return 0x1D7CE + (r - '0')
+	case r >= 'Α' && r <= 'Ω':
+		return 0x1D6A8 + (r - 'Α')
+	case r >= 'α' && r <= 'ω':
+		return 0x1D736 + (r - 'α')
 	default:
 		return r
 	}
