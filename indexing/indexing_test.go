@@ -142,6 +142,29 @@ func TestEdges(t *testing.T) {
 	}
 }
 
+func TestSources(t *testing.T) {
+	ix := build(t, corpus)
+	tests := []struct {
+		key, kind string
+		want      []string
+	}{
+		{"Nat", "type", []string{"Nat.add_comm"}},
+		{"Nat.succ_add", "value", []string{"Nat.add_comm"}},
+		{"Nat.succ_add", "type", nil},
+		{"_private.Alg.Ring.0.Ring.aux", "value", []string{"_private.Alg.Field.0.Ring.aux"}},
+		{"Ring.aux", "value", nil},
+	}
+	for _, tt := range tests {
+		got, err := ix.Sources(tt.key, tt.kind)
+		if err != nil {
+			t.Fatalf("Sources(%q, %q): %v", tt.key, tt.kind, err)
+		}
+		if !slices.Equal(got, tt.want) {
+			t.Errorf("Sources(%q, %q) = %v, want %v", tt.key, tt.kind, got, tt.want)
+		}
+	}
+}
+
 func TestLookupMiss(t *testing.T) {
 	ix := build(t, corpus)
 	env, err := ix.Lookup("Bogus.Add_Comm")

@@ -440,6 +440,30 @@ func (ix *Index) Edges(key string) ([]Edge, error) {
 	return out, rows.Err()
 }
 
+// Sources returns the keys of the declarations with an edge of
+// the given kind to key, in order. It reads every edge.
+func (ix *Index) Sources(key, kind string) ([]string, error) {
+	rows, err := ix.db.Query(`select distinct d.key
+		from targets t
+		join edges e on e.dst = t.id
+		join edge_kinds k on k.id = e.kind
+		join decls d on d.id = e.src
+		where t.key = ? and k.name = ? order by d.key`, key, kind)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var k string
+		if err := rows.Scan(&k); err != nil {
+			return nil, err
+		}
+		out = append(out, k)
+	}
+	return out, rows.Err()
+}
+
 func (ix *Index) candidates(final string) ([]string, error) {
 	rows, err := ix.db.Query(`select distinct name from decls
 		where final = ? order by name limit 10`, final)
