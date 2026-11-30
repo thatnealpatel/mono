@@ -512,6 +512,7 @@ type hit struct {
 	index int
 	id    int64
 	score float64
+	named bool // the query is its name or key
 }
 
 // Search ranks the declarations of the indexes together, as
@@ -525,6 +526,10 @@ type hit struct {
 // Search takes the frequency of each term in each declaration back
 // out of the rank its index gave it, and scores it by how rare the
 // term is and how long declarations are in all the indexes.
+//
+// A declaration that has the query as its name or key is before
+// the others: its terms are those of every longer name that
+// contains it, and BM25 does not tell them apart by much.
 func Search(query string, n int, indexes ...*Index) (*Envelope, error) {
 	env := &Envelope{Mode: "search", Matches: []Match{}}
 	if len(indexes) == 0 {
@@ -584,12 +589,22 @@ func Search(query string, n int, indexes ...*Index) (*Envelope, error) {
 	}
 
 	var hits []hit
-	for i := range indexes {
+	for i, ix := range indexes {
+		named, err := ix.named(strings.TrimSpace(query))
+		if err != nil {
+			return nil, err
+		}
 		for id, score := range scores[i] {
-			hits = append(hits, hit{i, id, score})
+			hits = append(hits, hit{i, id, score, slices.Contains(named, id)})
 		}
 	}
 	slices.SortFunc(hits, func(a, b hit) int {
+		if a.named != b.named {
+			if a.named {
+				return -1
+			}
+			return 1
+		}
 		return cmp.Or(cmp.Compare(b.score, a.score), cmp.Compare(a.index, b.index), cmp.Compare(a.id, b.id))
 	})
 	if n >= 0 && len(hits) > n {
@@ -613,6 +628,24 @@ func Search(query string, n int, indexes ...*Index) (*Envelope, error) {
 		env.Matches = append(env.Matches, m)
 	}
 	return env, nil
+}
+
+// named returns the ids of the declarations with the name or key.
+func (ix *Index) named(name string) ([]int64, error) {
+	rows, err := ix.db.Query("select id from decls where name = ?1 or key = ?1", name)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
 }
 
 // idf is the weight FTS5's bm25 gives a term that with of rows

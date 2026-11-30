@@ -1,6 +1,7 @@
 package indexing
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -386,6 +387,33 @@ func TestSearchAcrossIndexes(t *testing.T) {
 	none, err := Search(q, -1)
 	if err != nil || none.Mode != "search" || none.Matches == nil || len(none.Matches) != 0 {
 		t.Errorf("Search of no indexes = %+v, %v", none, err)
+	}
+}
+
+func TestSearchNameLeads(t *testing.T) {
+	ix := build(t, []Record{
+		{Name: "Fin.sum_le_sum_sum", Kind: "theorem"},
+		{Name: "Fin.sum_le_sum", Kind: "theorem", Signature: "Fin.sum_le_sum : a long statement of many words that are not in the query"},
+		{Name: "Fin.sum_le", Kind: "theorem"},
+		{Name: "Fin.other", Key: "Fin.other@1", Kind: "theorem", Signature: "Fin.other : many words here that the query does not have at all"},
+		{Name: "Fin.other", Key: "Fin.other@2", Kind: "theorem"},
+	})
+	for _, tt := range []struct{ query, want string }{
+		{"Fin.sum_le_sum", "Fin.sum_le_sum"},
+		{" Fin.sum_le_sum ", "Fin.sum_le_sum"},
+		{"Fin.other@1", "Fin.other@1"},
+	} {
+		env, err := ix.SearchN(tt.query, -1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(env.Matches) < 2 {
+			t.Fatalf("SearchN(%q) = %+v, want more than one match", tt.query, env.Matches)
+		}
+		top := env.Matches[0]
+		if got := cmp.Or(top.Key, top.Name); got != tt.want {
+			t.Errorf("SearchN(%q): top = %s, want %s", tt.query, got, tt.want)
+		}
 	}
 }
 
