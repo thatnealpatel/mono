@@ -126,6 +126,9 @@
 //	POST /api/jump         set the view of every open page
 //	GET  /api/events       the views posted, as a page listens for them
 //
+// Every answer under /api but the events is JSON. A failure is
+// {"error": MESSAGE} with a status of 400 or more.
+//
 // # Security
 //
 // Leandoc provides no security properties. The view command serves

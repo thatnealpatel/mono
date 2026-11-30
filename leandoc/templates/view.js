@@ -53,7 +53,7 @@ function svg(name, attrs, ...children) {
 
 async function getJSON(url) {
   const r = await fetch(url);
-  if (!r.ok) throw new Error((await r.text()).trim() || 'request failed');
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'request failed');
   return r.json();
 }
 function fail(err) {

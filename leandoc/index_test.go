@@ -366,6 +366,22 @@ func TestView(t *testing.T) {
 			t.Errorf("%s: status = %d, want %d", path, got, want)
 		}
 	}
+	// An error is JSON too.
+	resp, err := http.Get(srv.URL + "/api/graph?root=Demo.nothing")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var failed struct{ Error string }
+	if err := json.NewDecoder(resp.Body).Decode(&failed); err != nil {
+		t.Errorf("error body: %v", err)
+	}
+	resp.Body.Close()
+	if got, want := failed.Error, errNoDecl.Error(); !strings.HasPrefix(got, want) {
+		t.Errorf("error = %q, want prefix %q", got, want)
+	}
+	if got, want := resp.Header.Get("Content-Type"), "application/json"; got != want {
+		t.Errorf("Content-Type = %q, want %q", got, want)
+	}
 
 	for _, tt := range []struct {
 		q    string
@@ -481,10 +497,11 @@ func TestJump(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer resp.Body.Close()
-		if resp.StatusCode == http.StatusOK {
-			if err := json.NewDecoder(resp.Body).Decode(v); err != nil {
-				t.Fatalf("jump %s: %v", body, err)
-			}
+		if resp.StatusCode != http.StatusOK {
+			v = &struct{ Error string }{}
+		}
+		if err := json.NewDecoder(resp.Body).Decode(v); err != nil {
+			t.Fatalf("jump %s: status %d: %v", body, resp.StatusCode, err)
 		}
 		return resp.StatusCode
 	}

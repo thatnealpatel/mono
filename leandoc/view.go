@@ -174,7 +174,7 @@ func (v *viewer) handler() http.Handler {
 	})
 	mux.HandleFunc("GET /api/graph", func(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseForm(); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			writeStatus(w, http.StatusBadRequest, nil, err)
 			return
 		}
 		q := &graphQuery{
@@ -197,7 +197,7 @@ func (v *viewer) handler() http.Handler {
 		dec := json.NewDecoder(r.Body)
 		dec.DisallowUnknownFields()
 		if err := dec.Decode(&j); err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
+			writeStatus(w, http.StatusBadRequest, nil, err)
 			return
 		}
 		g, err := v.resolve(&j)
@@ -211,19 +211,31 @@ func (v *viewer) handler() http.Handler {
 	return mux
 }
 
+// writeJSON answers with v, or with err as {"error": ...} under the
+// status that fits it, so that every answer of /api can be piped to jq.
 func writeJSON(w http.ResponseWriter, v any, err error) {
 	var lost *unreachedError
+	status := http.StatusOK
 	switch {
 	case errors.Is(err, errNoDecl):
-		http.Error(w, err.Error(), http.StatusNotFound)
+		status = http.StatusNotFound
 	case errors.As(err, &lost):
-		http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+		status = http.StatusUnprocessableEntity
 	case err != nil:
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-	default:
-		w.Header().Set("Content-Type", "application/json")
-		json.NewEncoder(w).Encode(v)
+		status = http.StatusInternalServerError
 	}
+	writeStatus(w, status, v, err)
+}
+
+func writeStatus(w http.ResponseWriter, status int, v any, err error) {
+	if err != nil {
+		v = struct {
+			Error string `json:"error"`
+		}{err.Error()}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	json.NewEncoder(w).Encode(v)
 }
 
 // resolve lays out the view j asks for and leaves
