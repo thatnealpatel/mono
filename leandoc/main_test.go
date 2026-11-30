@@ -93,7 +93,8 @@ func TestCLIDir(t *testing.T) {
 		msg  string
 	}{
 		{"Root", t.TempDir(), project, "leandoc: index: "},
-		{"Nested", project, "Proofs", "leandoc: no lean-toolchain in "},
+		{"Nested", project, "Proofs", "leandoc: index: "},
+		{"Outside", project, t.TempDir(), "leandoc: no lean-toolchain in "},
 		{"Missing", project, "Missing", "leandoc: chdir Missing: "},
 	}
 	for _, tt := range tests {

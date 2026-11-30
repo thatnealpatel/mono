@@ -6,15 +6,21 @@ import (
 	"path/filepath"
 )
 
+// projectRoot returns the nearest directory with a lean-toolchain,
+// starting at the working directory and going up.
 func projectRoot() (string, error) {
-	dir, err := os.Getwd()
+	wd, err := os.Getwd()
 	if err != nil {
 		return "", err
 	}
-	if _, err := os.Stat(filepath.Join(dir, "lean-toolchain")); err != nil {
-		return "", fmt.Errorf("no lean-toolchain in %s; use -C to name the project root", dir)
+	for dir := wd; ; dir = filepath.Dir(dir) {
+		if _, err := os.Stat(filepath.Join(dir, "lean-toolchain")); err == nil {
+			return dir, nil
+		}
+		if dir == filepath.Dir(dir) {
+			return "", fmt.Errorf("no lean-toolchain in %s or above it; use -C to name a directory of the project", wd)
+		}
 	}
-	return dir, nil
 }
 
 func cacheDir() (string, error) {

@@ -9,8 +9,9 @@
 //	leandoc [-C DIR] view [-addr ADDRESS] [-port PORT]
 //	leandoc help
 //
-// The project is the working directory, or DIR. Only view starts a
-// server; the rest read the index and exit.
+// The project is the one the working directory is in, or DIR is in:
+// the nearest directory, going up, with a lean-toolchain. Only view
+// starts a server; the rest read the index and exit.
 //
 // Answers come from the compiled modules, not the sources. Only what
 // lake build has built is found. A reference is a name in the term Lean
@@ -107,7 +108,7 @@
 //
 // # Reference: flags and exit status
 //
-//	-C      project root, given first (default: working directory)
+//	-C      a directory of the project, given first (default: working directory)
 //	-addr   address view listens on (default: 127.0.0.1)
 //	-port   port view listens on (default: 8000)
 //
