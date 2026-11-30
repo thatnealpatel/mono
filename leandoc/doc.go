@@ -44,6 +44,10 @@
 // answers "mode": "miss" with candidates, the names that share the last
 // dotted component.
 //
+// The lines from line to end_line are the declaration as Lean ranges
+// it, and body is those lines. They start at the docstring and the
+// attributes where there are any, not at the keyword.
+//
 // A key is the name, except for a private declaration, whose match has
 // both. A declaration that an attribute such as to_additive generated
 // has the lines that generated it as its body.
