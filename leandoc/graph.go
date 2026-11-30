@@ -22,7 +22,7 @@ func (q *graphQuery) draws(l link) bool {
 	if q.pinned[l.Key] {
 		return true
 	}
-	if !l.Proof && !(q.statements && l.Statement) {
+	if !l.Proof && !(q.statements && l.Type) {
 		return false
 	}
 	return q.all || !l.Known || l.Kind == "theorem" || l.Kind == "axiom"
@@ -109,10 +109,10 @@ type graphNode struct {
 }
 
 type graphEdge struct {
-	From      string `json:"from"`
-	To        string `json:"to"`
-	Proof     bool   `json:"proof"`
-	Statement bool   `json:"statement"`
+	From  string `json:"from"`
+	To    string `json:"to"`
+	Proof bool   `json:"proof"`
+	Type  bool   `json:"type"`
 }
 
 type graph struct {
@@ -154,7 +154,7 @@ func buildGraph(q *graphQuery, root node, links func(key string) ([]link, error)
 				From: n.Key, To: l.Key, Proof: l.Proof,
 				// Unless asked for, a statement reference is drawn
 				// only where it is all that joins the two.
-				Statement: l.Statement && (q.statements || !l.Proof),
+				Type: l.Type && (q.statements || !l.Proof),
 			})
 		}
 		g.Nodes[i].Open = open && g.Nodes[i].More

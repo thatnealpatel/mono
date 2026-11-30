@@ -383,47 +383,91 @@ func TestView(t *testing.T) {
 		t.Errorf("Content-Type = %q, want %q", got, want)
 	}
 
+	// A miss is the answer decl gives, under 404.
+	resp, err = http.Get(srv.URL + "/api/decl?key=second")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var miss declAnswer
+	if err := json.NewDecoder(resp.Body).Decode(&miss); err != nil {
+		t.Errorf("miss body: %v", err)
+	}
+	resp.Body.Close()
+	if miss.Mode != "miss" || !slices.Equal(miss.Candidates, []string{"Demo.second"}) || resp.StatusCode != http.StatusNotFound {
+		t.Errorf("decl second = %d %+v, want 404 and a miss with candidate Demo.second", resp.StatusCode, miss)
+	}
+
 	for _, tt := range []struct {
 		q    string
-		want node
+		want indexing.Match
 	}{
-		{"helper", node{Key: helper, Name: "Demo.helper", Kind: "theorem", Known: true}},
-		{"theorem+from+another+module", node{Key: "Demo.sealed_twice", Name: "Demo.sealed_twice", Kind: "theorem", Known: true}},
+		{"helper", indexing.Match{
+			Name: "Demo.helper", Key: helper, Kind: "theorem", Signature: "Demo.helper (n : Nat) : n + 0 = n",
+			File: "Src/Demo/Basic.lean", Line: 26, EndLine: 26,
+		}},
+		{"theorem+from+another+module", indexing.Match{
+			Name: "Demo.sealed_twice", Kind: "theorem", Signature: "Demo.sealed_twice : Demo.sealed + Demo.sealed = 14",
+			Snippet: "Uses a theorem from another module.",
+			File:    "Src/Demo/Use.lean", Line: 7, EndLine: 9,
+		}},
 	} {
-		var offers []node
-		get("/api/search?q="+tt.q, &offers)
-		if len(offers) == 0 || offers[0] != tt.want {
-			t.Errorf("search %s = %+v, want %+v first", tt.q, offers, tt.want)
+		var found indexing.Envelope
+		get("/api/search?q="+tt.q, &found)
+		if found.Mode != "search" || len(found.Matches) == 0 || found.Matches[0] != tt.want {
+			t.Errorf("search %s = %+v, want %+v first", tt.q, found, tt.want)
+		}
+	}
+	var found indexing.Envelope
+	get("/api/search?q=demo&limit=2", &found)
+	if got, want := len(found.Matches), 2; got != want {
+		t.Errorf("search with limit=2: %d matches, want %d", got, want)
+	}
+	if got, want := get("/api/search?q=demo&limit=all", nil), http.StatusBadRequest; got != want {
+		t.Errorf("search with limit=all: status = %d, want %d", got, want)
+	}
+
+	// A name does as well as a key, as for decl.
+	for _, symbol := range []string{helper, "Demo.helper"} {
+		var a declAnswer
+		get("/api/decl?key="+symbol, &a)
+		if a.Mode != "exact" || len(a.Matches) != 1 || a.Matches[0].Key != helper {
+			t.Errorf("decl %s = %+v, want the one match with key %s", symbol, a, helper)
 		}
 	}
 
-	var d detail
-	get("/api/decl?key=Demo.uses_helper", &d)
+	var a declAnswer
+	get("/api/decl?key=Demo.uses_helper", &a)
+	if a.Mode != "exact" || len(a.Matches) != 1 {
+		t.Fatalf("decl Demo.uses_helper = %+v, want one exact match", a)
+	}
+	d := a.Matches[0]
 	// The catalog leaves out the toolchain,
 	// so Nat is in no index.
 	for _, want := range []link{
 		{node: node{Key: helper, Name: "Demo.helper", Kind: "theorem", Known: true}, Proof: true},
-		{node: node{Key: "Nat", Name: "Nat"}, Proof: true, Statement: true},
+		{node: node{Key: "Nat", Name: "Nat"}, Proof: true, Type: true},
 	} {
 		if !slices.Contains(d.Links, want) {
 			t.Errorf("links = %+v, want %+v among them", d.Links, want)
 		}
 	}
-	d.Links = nil
-	want := detail{
-		node:      node{Key: "Demo.uses_helper", Name: "Demo.uses_helper", Kind: "theorem", Known: true},
-		Statement: "Demo.uses_helper (n : Nat) : n + 0 = n",
-		Body:      "theorem uses_helper (n : Nat) : n + 0 = n :=\n  helper n",
-		File:      "Src/Demo/Basic.lean",
-		Line:      28,
+	// The match is the one decl gives.
+	if got, want := d.Match, exact(t, cat, "Demo.uses_helper"); got != want {
+		t.Errorf("match = %+v, want %+v", got, want)
 	}
-	if !reflect.DeepEqual(d, want) {
-		t.Errorf("detail = %+v, want %+v", d, want)
+	if d.HTML != "" {
+		t.Errorf("html = %q, want none without a docstring", d.HTML)
 	}
-	var documented struct{ Doc string }
-	get("/api/decl?key=Demo.zero_add'", &documented)
-	if got, want := strings.TrimSpace(documented.Doc), "<p>Addition with zero on the left, by cases.</p>"; got != want {
-		t.Errorf("doc = %q, want %q", got, want)
+	a = declAnswer{}
+	get("/api/decl?key=Demo.zero_add'", &a)
+	if len(a.Matches) != 1 {
+		t.Fatalf("decl Demo.zero_add' = %+v, want one match", a)
+	}
+	if got, want := a.Matches[0].Docstring, "Addition with zero on the left, by cases."; got != want {
+		t.Errorf("docstring = %q, want %q", got, want)
+	}
+	if got, want := strings.TrimSpace(string(a.Matches[0].HTML)), "<p>Addition with zero on the left, by cases.</p>"; got != want {
+		t.Errorf("html = %q, want %q", got, want)
 	}
 
 	var g graph

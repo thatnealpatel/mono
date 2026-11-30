@@ -92,20 +92,26 @@ type node struct {
 	Unresolved bool   `json:"unresolved,omitempty"`
 }
 
+// A link is a ref as a node: proof and type say which list of refs
+// has its key.
 type link struct {
 	node
-	Proof     bool `json:"proof"`
-	Statement bool `json:"statement"`
+	Proof bool `json:"proof"`
+	Type  bool `json:"type"`
 }
 
+// A detail is a match of decl with what a page shows beside it.
 type detail struct {
-	node
-	Statement string        `json:"statement"`
-	Doc       template.HTML `json:"doc,omitempty"`
-	Body      string        `json:"body,omitempty"`
-	File      string        `json:"file,omitempty"`
-	Line      int           `json:"line,omitempty"`
-	Links     []link        `json:"links"`
+	indexing.Match
+	HTML  template.HTML `json:"html,omitempty"` // the docstring, rendered
+	Links []link        `json:"links"`
+}
+
+// declAnswer is the answer of decl, with details for matches.
+type declAnswer struct {
+	Mode       string   `json:"mode"`
+	Matches    []detail `json:"matches"`
+	Candidates []string `json:"candidates,omitempty"`
 }
 
 // A jump is what a page holds: what
@@ -165,12 +171,25 @@ func (v *viewer) handler() http.Handler {
 		}
 	})
 	mux.HandleFunc("GET /api/search", func(w http.ResponseWriter, r *http.Request) {
-		nodes, err := v.pick(r.FormValue("q"))
-		writeJSON(w, nodes, err)
+		limit := searchLimit
+		if s := r.FormValue("limit"); s != "" {
+			n, err := strconv.Atoi(s)
+			if err != nil || n < 1 {
+				writeStatus(w, http.StatusBadRequest, nil, fmt.Errorf("limit %q is not a positive number", s))
+				return
+			}
+			limit = n
+		}
+		env, err := v.pick(r.FormValue("q"), limit)
+		writeJSON(w, env, err)
 	})
 	mux.HandleFunc("GET /api/decl", func(w http.ResponseWriter, r *http.Request) {
-		d, err := v.detail(r.FormValue("key"))
-		writeJSON(w, d, err)
+		a, err := v.decl(r.FormValue("key"))
+		if err == nil && a.Mode == "miss" {
+			writeStatus(w, http.StatusNotFound, a, nil)
+			return
+		}
+		writeJSON(w, a, err)
 	})
 	mux.HandleFunc("GET /api/graph", func(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseForm(); err != nil {
@@ -368,18 +387,23 @@ func (cat *catalog) find(key string) (indexing.Match, error) {
 	return indexing.Match{}, errNoDecl
 }
 
-func (v *viewer) pick(q string) ([]node, error) {
-	nodes := []node{}
+// pick answers as query does, with the n best matches. A name leads
+// with the declarations that have it, then those that share its last
+// component.
+func (v *viewer) pick(q string, n int) (*indexing.Envelope, error) {
+	out := &indexing.Envelope{Mode: "search", Matches: []indexing.Match{}}
 	q = strings.TrimSpace(q)
 	if q == "" {
-		return nodes, nil
+		return out, nil
 	}
 	seen := make(map[string]bool)
 	add := func(matches []indexing.Match) {
 		for _, m := range matches {
-			if n := nodeOf(m); !seen[n.Key] && len(nodes) < searchLimit {
-				seen[n.Key] = true
-				nodes = append(nodes, n)
+			if key := nodeOf(m).Key; !seen[key] && len(out.Matches) < n {
+				seen[key] = true
+				// As in a match of query.
+				m.Docstring, m.Score = "", 0
+				out.Matches = append(out.Matches, m)
 			}
 		}
 	}
@@ -397,12 +421,12 @@ func (v *viewer) pick(q string) ([]node, error) {
 			add(env.Matches)
 		}
 	}
-	env, err := v.cat.search(q, searchLimit)
+	env, err := v.cat.search(q, n)
 	if err != nil {
 		return nil, err
 	}
 	add(env.Matches)
-	return nodes, nil
+	return out, nil
 }
 
 func (v *viewer) node(key string) (node, error) {
@@ -458,7 +482,7 @@ func (v *viewer) linksOf(key string) ([]link, error) {
 		case edgeValue:
 			links[i].Proof = true
 		case edgeType:
-			links[i].Statement = true
+			links[i].Type = true
 		}
 	}
 	slices.SortStableFunc(links, func(a, b link) int { return strings.Compare(a.Name, b.Name) })
@@ -469,24 +493,26 @@ func (v *viewer) linksOf(key string) ([]link, error) {
 	return links, nil
 }
 
-func (v *viewer) detail(key string) (*detail, error) {
-	m, err := v.cat.find(key)
+// decl answers as the decl command does for symbol, a name or a key.
+func (v *viewer) decl(symbol string) (*declAnswer, error) {
+	env, err := v.cat.lookup(symbol)
 	if err != nil {
 		return nil, err
 	}
-	links, err := v.linksOf(key)
-	if err != nil {
-		return nil, err
+	a := &declAnswer{Mode: env.Mode, Matches: []detail{}, Candidates: env.Candidates}
+	for _, m := range env.Matches {
+		links, err := v.linksOf(nodeOf(m).Key)
+		if err != nil {
+			return nil, err
+		}
+		m.Body = v.cat.body(m.File, m.Line, m.EndLine)
+		d := detail{Match: m, Links: links}
+		if m.Docstring != "" {
+			d.HTML = docHTML(m.Docstring)
+		}
+		a.Matches = append(a.Matches, d)
 	}
-	return &detail{
-		node:      nodeOf(m),
-		Statement: m.Signature,
-		Doc:       docHTML(m.Docstring),
-		Body:      v.cat.body(m.File, m.Line, m.EndLine),
-		File:      m.File,
-		Line:      m.Line,
-		Links:     links,
-	}, nil
+	return a, nil
 }
 
 // docHTML trusts a docstring as it does

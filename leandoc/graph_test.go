@@ -18,9 +18,9 @@ func testLinks(lines ...string) func(string) ([]link, error) {
 				kind = "theorem"
 			}
 			links[from] = append(links[from], link{
-				node:      node{Key: name, Name: name, Kind: kind, Known: true},
-				Proof:     !strings.HasSuffix(f, "~"),
-				Statement: f != name,
+				node:  node{Key: name, Name: name, Kind: kind, Known: true},
+				Proof: !strings.HasSuffix(f, "~"),
+				Type:  f != name,
 			})
 		}
 	}
@@ -56,9 +56,9 @@ func edgesOf(g *graph) string {
 	for _, e := range g.Edges {
 		s := e.From + ">" + e.To
 		switch {
-		case e.Proof && e.Statement:
+		case e.Proof && e.Type:
 			s += "*"
-		case e.Statement:
+		case e.Type:
 			s += "~"
 		}
 		parts = append(parts, s)

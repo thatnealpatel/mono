@@ -53,7 +53,10 @@ function svg(name, attrs, ...children) {
 
 async function getJSON(url) {
   const r = await fetch(url);
-  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'request failed');
+  if (!r.ok) {
+    const e = await r.json().catch(() => ({}));
+    throw new Error(e.error || (e.mode === 'miss' ? 'no such declaration' : 'request failed'));
+  }
   return r.json();
 }
 function fail(err) {
@@ -62,7 +65,9 @@ function fail(err) {
 
 function detail(key) {
   if (!details.has(key)) {
-    const p = getJSON('/api/decl?key=' + encodeURIComponent(key));
+    // /api/decl answers a name too, with every declaration that has it.
+    const p = getJSON('/api/decl?key=' + encodeURIComponent(key))
+      .then((a) => a.matches.find((m) => (m.key || m.name) === key) || a.matches[0]);
     p.catch(() => details.delete(key));
     details.set(key, p);
   }
@@ -295,7 +300,7 @@ function draw() {
     if (e.proof) {
       e.els.push(svg('path', { class: 'edge proof', d: curve(a, b, 0), 'marker-end': 'url(#arrow)' }));
     }
-    if (e.statement) {
+    if (e.type) {
       e.els.push(svg('path', { class: 'edge statement', d: curve(a, b, e.proof ? 4 : 0), 'marker-end': 'url(#arrow)' }));
     }
     paths.push(...e.els);
@@ -364,7 +369,7 @@ function card(n) {
   const write = (d) => show($('card'),
     el('b', {}, n.name),
     el('div', { class: 'meta' }, describe(n), d && place(d)),
-    d && el('pre', {}, d.statement));
+    d && el('pre', {}, d.signature));
   write(null);
   if (n.known) detail(n.key).then((d) => { if (hover === n.key) write(d); }, () => {});
 }
@@ -531,15 +536,15 @@ async function select(key) {
   const root = el('button', {}, 'Start from here');
   root.addEventListener('click', () => setRoot(key));
   const proof = d.links.filter((l) => l.proof);
-  const statement = d.links.filter((l) => l.statement);
+  const statement = d.links.filter((l) => l.type);
   show(panel,
     el('h2', {}, d.name),
     el('div', { class: 'meta' }, d.kind, place(d)),
-    d.key !== d.name && el('div', { class: 'meta' }, d.key),
-    el('pre', {}, d.statement),
+    d.key && el('div', { class: 'meta' }, d.key),
+    el('pre', {}, d.signature),
     d.unresolved && el('p', { class: 'warn' },
       'The proof of this declaration is not available in this build, so what it uses is unknown. It is not a verified leaf.'),
-    d.doc && rendered(d.doc),
+    d.html && rendered(d.html),
     el('div', {}, p && p.node.more && open, key !== state.root && root),
     d.body && el('details', {}, el('summary', {}, 'Source'), el('pre', {}, d.body)),
     ...linkList('Proof uses', key, proof),
@@ -592,8 +597,10 @@ $('q').addEventListener('input', () => {
     const turn = ++asked;
     if (!q) return offer([]);
     try {
-      const nodes = await getJSON('/api/search?q=' + encodeURIComponent(q));
+      const found = await getJSON('/api/search?q=' + encodeURIComponent(q));
       if (turn !== asked) return;
+      const nodes = found.matches.map((m) => (
+        { key: m.key || m.name, name: m.name, kind: m.kind, known: true, unresolved: m.unresolved }));
       fail(null);
       offer(nodes);
       if (!nodes.length) $('results').replaceChildren(el('li', { class: 'none' }, 'No declaration matches.'));

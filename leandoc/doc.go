@@ -120,14 +120,23 @@
 // # Reference: routes of view
 //
 //	GET  /                 the page
-//	GET  /api/search?q=    declarations to pick a root from
-//	GET  /api/decl?key=    one declaration
+//	GET  /api/search?q=    what query answers, cut to the best 30; also limit
+//	GET  /api/decl?key=    what decl answers for a key or a name
 //	GET  /api/graph?root=  the graph of a view; also open, pin, statements, all
 //	POST /api/jump         set the view of every open page
 //	GET  /api/events       the views posted, as a page listens for them
 //
-// Every answer under /api but the events is JSON. A failure is
-// {"error": MESSAGE} with a status of 400 or more.
+// Every answer under /api but the events is JSON, in the words of the
+// commands. A failure is {"error": MESSAGE} with a status of 400 or
+// more.
+//
+// /api/search leads with the declarations named q, and then those that
+// share its last component. /api/decl adds two fields to each match:
+// html, the docstring as a page shows it, and links, the refs from the
+// match, each with its key, name, and kind, with proof and type to say
+// which list of refs it is in, and with known, false for a key that is
+// in no index. A miss has the status 404. The nodes and edges of a
+// graph use the same fields.
 //
 // # Security
 //
