@@ -123,11 +123,29 @@ func writeDecl(w io.Writer, cat *catalog, name string) error {
 	return json.NewEncoder(w).Encode(env)
 }
 
-func writeRefs(w io.Writer, cat *catalog, dir, key string) error {
-	refs := struct {
-		Proof []string `json:"proof"`
-		Type  []string `json:"type"`
-	}{[]string{}, []string{}}
+// A refs answer names the key it resolved SYMBOL to, so that empty
+// lists say the declaration is there and has no references.
+type refsAnswer struct {
+	Mode  string   `json:"mode"`
+	Key   string   `json:"key"`
+	Proof []string `json:"proof"`
+	Type  []string `json:"type"`
+}
+
+type refsMiss struct {
+	Mode       string   `json:"mode"`
+	Candidates []string `json:"candidates"`
+}
+
+func writeRefs(w io.Writer, cat *catalog, dir, symbol string) error {
+	key, candidates, err := cat.resolve(symbol)
+	if err != nil {
+		return err
+	}
+	if key == "" {
+		return json.NewEncoder(w).Encode(refsMiss{"miss", candidates})
+	}
+	refs := refsAnswer{"refs", key, []string{}, []string{}}
 	switch dir {
 	case "from":
 		edges, err := cat.edges(key)

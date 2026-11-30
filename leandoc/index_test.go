@@ -148,22 +148,28 @@ func TestRefs(t *testing.T) {
 		aux    = "_private.Demo.Sealed.0.Demo.sealed_aux"
 	)
 	tests := []struct {
-		dir, key, want string
+		dir, symbol, want string
 	}{
-		{"from", "Demo.sealed_eq", `{"proof":["` + aux + `"],"type":["Demo.sealed","Eq","Nat","OfNat.ofNat","instOfNatNat"]}`},
-		{"from", "Demo.absent", `{"proof":[],"type":[]}`},
-		{"to", helper, `{"proof":["Demo.uses_helper"],"type":[]}`},
-		{"to", "Demo.sealed", `{"proof":["Demo.sealed_twice","` + aux + `"],` +
+		{"from", "Demo.sealed_eq", `{"mode":"refs","key":"Demo.sealed_eq","proof":["` + aux + `"],"type":["Demo.sealed","Eq","Nat","OfNat.ofNat","instOfNatNat"]}`},
+		{"from", "Demo.postulate", `{"mode":"refs","key":"Demo.postulate","proof":[],"type":["Demo.first","Eq","Nat","OfNat.ofNat","instOfNatNat"]}`},
+		{"from", "Demo.absent", `{"mode":"miss","candidates":[]}`},
+		{"from", "second", `{"mode":"miss","candidates":["Demo.second"]}`},
+		{"to", helper, `{"mode":"refs","key":"` + helper + `","proof":["Demo.uses_helper"],"type":[]}`},
+		// A private declaration is found by its name too.
+		{"to", "Demo.helper", `{"mode":"refs","key":"` + helper + `","proof":["Demo.uses_helper"],"type":[]}`},
+		{"to", "Demo.sealed", `{"mode":"refs","key":"Demo.sealed","proof":["Demo.sealed_twice","` + aux + `"],` +
 			`"type":["Demo.sealed_eq","Demo.sealed_twice","` + aux + `"]}`},
-		{"to", "Demo.absent", `{"proof":[],"type":[]}`},
+		// Nothing refers to it, which is not a miss.
+		{"to", "Demo.uses_helper", `{"mode":"refs","key":"Demo.uses_helper","proof":[],"type":[]}`},
+		{"to", "Demo.absent", `{"mode":"miss","candidates":[]}`},
 	}
 	for _, tt := range tests {
 		var buf bytes.Buffer
-		if err := writeRefs(&buf, cat, tt.dir, tt.key); err != nil {
+		if err := writeRefs(&buf, cat, tt.dir, tt.symbol); err != nil {
 			t.Fatal(err)
 		}
 		if got, want := strings.TrimSpace(buf.String()), tt.want; got != want {
-			t.Errorf("refs %s %s = %s, want %s", tt.dir, tt.key, got, want)
+			t.Errorf("refs %s %s = %s, want %s", tt.dir, tt.symbol, got, want)
 		}
 	}
 }

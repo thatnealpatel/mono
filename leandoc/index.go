@@ -229,6 +229,34 @@ func (cat *catalog) lookup(name string) (*indexing.Envelope, error) {
 	return out, nil
 }
 
+// resolve returns the key symbol stands for: symbol itself if it is a
+// key, or the key of the one declaration it names. Failing both, the
+// key is empty and candidates are the keys that share the name, or
+// the candidates of a lookup that missed.
+func (cat *catalog) resolve(symbol string) (key string, candidates []string, err error) {
+	env, err := cat.lookup(symbol)
+	if err != nil {
+		return "", nil, err
+	}
+	candidates = []string{}
+	for _, m := range env.Matches {
+		k := m.Key
+		if k == "" {
+			k = m.Name
+		}
+		if k == symbol {
+			return k, nil, nil
+		}
+		if !slices.Contains(candidates, k) {
+			candidates = append(candidates, k)
+		}
+	}
+	if len(candidates) == 1 {
+		return candidates[0], nil, nil
+	}
+	return "", append(candidates, env.Candidates...), nil
+}
+
 // search returns the n best matches across every index, or all if n is
 // negative.
 func (cat *catalog) search(query string, n int) (*indexing.Envelope, error) {

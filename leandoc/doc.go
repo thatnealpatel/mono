@@ -46,7 +46,8 @@
 //
 // # Following references
 //
-// The refs command answers with two lists of keys, proof and type:
+// The refs command answers "mode": "refs" with key, the key SYMBOL
+// stands for, and two lists of keys, proof and type:
 //
 //	leandoc refs from Nat.add_comm
 //	leandoc refs to Nat.add_comm
@@ -54,15 +55,20 @@
 // With from, they are the keys SYMBOL mentions in its proof term and in
 // its statement. With to, they are the declarations that mention SYMBOL
 // in their proof terms and in their statements. Each key is a SYMBOL to
-// pass back unchanged, to refs or to decl. For a private declaration,
-// SYMBOL must be the key.
+// pass back unchanged, to refs or to decl.
+//
+// SYMBOL is a key, or a name that only one declaration has. Anything
+// else answers "mode": "miss" with candidates and no lists: the keys
+// that share the name, or what a miss of decl would offer. So empty
+// lists are a declaration with no references, never a name that was
+// not found.
 //
 // One call is one step. The caller chooses which keys to follow and
 // when to stop.
 //
 // A ref says the term mentions the key, not that the proof needs it.
-// Empty lists do not make a leaf: decl shows "unresolved": true where
-// the proof was not loaded, and a miss where nothing has the key.
+// With from, empty lists do not make a leaf: decl shows "unresolved":
+// true where the proof was not loaded.
 //
 // With to, only the project is searched, not its packages or the
 // toolchain. The answer is not cut short, and a name such as Nat has
