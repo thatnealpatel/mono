@@ -37,10 +37,10 @@ func cli(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	var answer func(cat *catalog) error
 	switch args[0] {
 	case "help", "-h", "--help":
-		usage(stderr)
+		help(stdout)
 		return 0
 	case "view":
-		return view(ctx, args[1:], stderr)
+		return view(ctx, args[1:], stdout, stderr)
 	case "query":
 		words, err := queryWords(args[1:])
 		if err != nil {
@@ -89,7 +89,9 @@ func cli(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 //go:embed doc.go
 var doc string
 
-func usage(w io.Writer) {
+// help writes the documentation, the comment that opens doc.go. It
+// was asked for, so it goes to stdout.
+func help(w io.Writer) {
 	for line := range strings.Lines(doc) {
 		text, ok := strings.CutPrefix(line, "//")
 		if !ok {
@@ -97,6 +99,24 @@ func usage(w io.Writer) {
 		}
 		fmt.Fprint(w, strings.TrimPrefix(text, " "))
 	}
+}
+
+// usage writes the command lines, the first indented block of the
+// documentation. It answers a command line leandoc cannot read.
+func usage(w io.Writer) {
+	fmt.Fprintln(w, "usage:")
+	found := false
+	for line := range strings.Lines(doc) {
+		text, ok := strings.CutPrefix(line, "//\t")
+		if !ok && found {
+			break
+		}
+		if ok {
+			found = true
+			fmt.Fprint(w, "\t", text)
+		}
+	}
+	fmt.Fprintln(w, "Run 'leandoc help' for the documentation.")
 }
 
 // queryWords returns the words of a query. An argument that starts

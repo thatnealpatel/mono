@@ -9,35 +9,64 @@ import (
 	"testing"
 )
 
+func TestCLIHelp(t *testing.T) {
+	for _, args := range [][]string{{"help"}, {"-h"}, {"--help"}, {"view", "-h"}} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			t.Chdir(t.TempDir())
+
+			var stdout, stderr bytes.Buffer
+			if got, want := cli(t.Context(), args, &stdout, &stderr), 0; got != want {
+				t.Errorf("status = %d, want %d", got, want)
+			}
+			for _, want := range []string{"Leandoc answers", "# Searching", "# Security"} {
+				if !strings.Contains(stdout.String(), want) {
+					t.Errorf("stdout = %q, want %q in it", stdout.String(), want)
+				}
+			}
+			if stderr.Len() != 0 {
+				t.Errorf("stderr = %q, want empty", stderr.String())
+			}
+		})
+	}
+}
+
 func TestCLIUsage(t *testing.T) {
 	tests := []struct {
 		name string
 		args []string
-		want int
+		msg  string
 	}{
-		{"Help", []string{"help"}, 0},
-		{"NoArgs", nil, 2},
-		{"NoCommand", []string{"Nat.add_comm"}, 2},
-		{"QueryNoWords", []string{"query"}, 2},
-		{"QueryFlagFirst", []string{"query", "-v", "boundary", "jet"}, 2},
-		{"QueryFlagLast", []string{"query", "boundary", "jet", "-v"}, 2},
-		{"QueryOnlyDashes", []string{"query", "--"}, 2},
-		{"DeclNoSymbol", []string{"decl"}, 2},
-		{"RefsNoDirection", []string{"refs", "Nat.add_comm"}, 2},
-		{"RefsBadDirection", []string{"refs", "of", "Nat.add_comm"}, 2},
-		{"DirOnly", []string{"-C"}, 2},
-		{"DirNoQuery", []string{"-C", "."}, 2},
+		{"NoArgs", nil, ""},
+		{"NoCommand", []string{"Nat.add_comm"}, ""},
+		{"QueryNoWords", []string{"query"}, ""},
+		{"QueryFlagFirst", []string{"query", "-v", "boundary", "jet"}, "unknown flag -v"},
+		{"QueryFlagLast", []string{"query", "boundary", "jet", "-v"}, "unknown flag -v"},
+		{"QueryOnlyDashes", []string{"query", "--"}, ""},
+		{"DeclNoSymbol", []string{"decl"}, ""},
+		{"RefsNoDirection", []string{"refs", "Nat.add_comm"}, ""},
+		{"RefsBadDirection", []string{"refs", "of", "Nat.add_comm"}, ""},
+		{"DirOnly", []string{"-C"}, ""},
+		{"DirNoQuery", []string{"-C", "."}, ""},
+		{"ViewArgument", []string{"view", "Nat.add_comm"}, `unexpected argument "Nat.add_comm"`},
+		{"ViewUnknownFlag", []string{"view", "-json"}, "flag provided but not defined: -json"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Chdir(t.TempDir())
 
 			var stdout, stderr bytes.Buffer
-			if got, want := cli(t.Context(), tt.args, &stdout, &stderr), tt.want; got != want {
+			if got, want := cli(t.Context(), tt.args, &stdout, &stderr), 2; got != want {
 				t.Errorf("status = %d, want %d", got, want)
 			}
-			if !strings.Contains(stderr.String(), "Leandoc answers") {
-				t.Errorf("stderr = %q, want usage", stderr.String())
+			got := stderr.String()
+			for _, want := range []string{tt.msg, "usage:\n\tleandoc [-C DIR] query QUERY...\n", "\tleandoc help\nRun 'leandoc help'"} {
+				if !strings.Contains(got, want) {
+					t.Errorf("stderr = %q, want %q in it", got, want)
+				}
+			}
+			// The usage is the command lines, not the documentation.
+			if n := strings.Count(got, "\n"); n > 10 || strings.Contains(got, "#") {
+				t.Errorf("stderr = %q, want the short usage", got)
 			}
 			if stdout.Len() != 0 {
 				t.Errorf("stdout = %q, want empty", stdout.String())
@@ -85,33 +114,18 @@ func TestCLIDir(t *testing.T) {
 	}
 }
 
-func TestCLIView(t *testing.T) {
-	tests := []struct {
-		name string
-		args []string
-		want int
-		msg  string
-	}{
-		{"Help", []string{"view", "-h"}, 0, "Leandoc answers"},
-		{"Argument", []string{"view", "Nat.add_comm"}, 2, `unexpected argument "Nat.add_comm"`},
-		{"UnknownFlag", []string{"view", "-json"}, 2, "Leandoc answers"},
-		{"NoProject", []string{"view", "-port", "0"}, 1, "no lean-toolchain"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Chdir(t.TempDir())
+func TestCLIViewNoProject(t *testing.T) {
+	t.Chdir(t.TempDir())
 
-			var stdout, stderr bytes.Buffer
-			if got, want := cli(t.Context(), tt.args, &stdout, &stderr), tt.want; got != want {
-				t.Errorf("status = %d, want %d", got, want)
-			}
-			if got, want := stderr.String(), tt.msg; !strings.Contains(got, want) {
-				t.Errorf("stderr = %q, want %q in it", got, want)
-			}
-			if stdout.Len() != 0 {
-				t.Errorf("stdout = %q, want empty", stdout.String())
-			}
-		})
+	var stdout, stderr bytes.Buffer
+	if got, want := cli(t.Context(), []string{"view", "-port", "0"}, &stdout, &stderr), 1; got != want {
+		t.Errorf("status = %d, want %d", got, want)
+	}
+	if got, want := stderr.String(), "no lean-toolchain"; !strings.Contains(got, want) {
+		t.Errorf("stderr = %q, want %q in it", got, want)
+	}
+	if stdout.Len() != 0 {
+		t.Errorf("stdout = %q, want empty", stdout.String())
 	}
 }
 

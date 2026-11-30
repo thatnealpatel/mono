@@ -33,16 +33,18 @@ var (
 
 const searchLimit = 30
 
-func view(ctx context.Context, args []string, stderr io.Writer) int {
+func view(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("leandoc view", flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	flags.Usage = func() { usage(stderr) }
+	flags.Usage = func() {}
 	addr := flags.String("addr", "127.0.0.1", "")
 	port := flags.Int("port", 8000, "")
 	switch err := flags.Parse(args); {
 	case errors.Is(err, flag.ErrHelp):
+		help(stdout)
 		return 0
 	case err != nil:
+		usage(stderr)
 		return 2
 	}
 	if flags.NArg() > 0 {

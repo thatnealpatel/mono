@@ -112,7 +112,9 @@
 //	-port   port view listens on (default: 8000)
 //
 // The exit status is 0 for an answer, a miss included, 1 for a failure,
-// and 2 for a command line leandoc cannot read.
+// and 2 for a command line leandoc cannot read. This help is written
+// to stdout when asked for with help or -h; a command line that cannot
+// be read gets the usage lines on stderr.
 //
 // # Reference: routes of view
 //
