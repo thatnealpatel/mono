@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"io"
@@ -124,7 +125,12 @@ func envelope(t *testing.T, write func(w io.Writer) error) indexing.Envelope {
 
 func query(t *testing.T, cat *catalog, q string) indexing.Envelope {
 	t.Helper()
-	return envelope(t, func(w io.Writer) error { return writeQuery(w, cat, q) })
+	return envelope(t, func(w io.Writer) error { return writeQuery(w, cat, q, false) })
+}
+
+func queryProject(t *testing.T, cat *catalog, q string) indexing.Envelope {
+	t.Helper()
+	return envelope(t, func(w io.Writer) error { return writeQuery(w, cat, q, true) })
 }
 
 func lookup(t *testing.T, cat *catalog, name string) indexing.Envelope {
@@ -306,6 +312,48 @@ func TestSearch(t *testing.T) {
 	}
 	if m := env.Matches[0]; m.Name != "Demo.sealed_twice" || m.Score != 0 || m.Body != "" {
 		t.Errorf("first match = %+v, want Demo.sealed_twice without score or body", m)
+	}
+}
+
+// The project is a few declarations beside those of the
+// toolchain, and most of them have "Demo" in their name, so the word
+// counts for little in the project's own index. Ranked with the
+// toolchain, where it is rare, they lead.
+func TestQueryRanksIndexesTogether(t *testing.T) {
+	cat := openFixture(t, fixture(t), "Init.Prelude", "Init.Data.Nat.Basic")
+
+	project := func(m indexing.Match) bool { return strings.HasPrefix(m.File, "Src/") }
+	all := query(t, cat, "demo add zero")
+	if !slices.ContainsFunc(all.Matches, func(m indexing.Match) bool { return !project(m) }) {
+		t.Fatalf("query has %d matches, and none of the toolchain", len(all.Matches))
+	}
+	if top := all.Matches[0]; !project(top) || top.Name != "Demo.zero_add'" {
+		t.Errorf("top = %s in %s, want Demo.zero_add' of the project", top.Name, top.File)
+	}
+
+	only := queryProject(t, cat, "demo add zero")
+	if i := slices.IndexFunc(only.Matches, func(m indexing.Match) bool { return !project(m) }); i >= 0 {
+		t.Errorf("query -project has %s in %s", only.Matches[i].Name, only.Matches[i].File)
+	}
+	var want []string
+	for _, m := range all.Matches {
+		if project(m) {
+			want = append(want, cmp.Or(m.Key, m.Name))
+		}
+	}
+	var got []string
+	for _, m := range only.Matches {
+		got = append(got, cmp.Or(m.Key, m.Name))
+	}
+	slices.Sort(want)
+	slices.Sort(got)
+	if len(got) == 0 || !slices.Equal(got, want) {
+		t.Errorf("query -project = %v, want the project's matches of query, %v", got, want)
+	}
+
+	// The name of a declaration finds it first.
+	if top := query(t, cat, "Nat.add_comm").Matches[0]; top.Name != "Nat.add_comm" {
+		t.Errorf("top of Nat.add_comm = %s", top.Name)
 	}
 }
 

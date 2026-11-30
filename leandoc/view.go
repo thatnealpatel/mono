@@ -495,7 +495,7 @@ func (v *viewer) pick(q string, n int) (*indexing.Envelope, error) {
 			add(env.Matches)
 		}
 	}
-	env, err := v.cat.search(q, n)
+	env, err := v.cat.search(q, n, false)
 	if err != nil {
 		return nil, err
 	}

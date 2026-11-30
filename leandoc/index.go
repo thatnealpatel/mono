@@ -9,7 +9,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -269,22 +268,13 @@ func (cat *catalog) resolve(symbol string) (key string, candidates []string, err
 
 // search returns the n best matches across every index, or all if n is
 // negative.
-func (cat *catalog) search(query string, n int) (*indexing.Envelope, error) {
-	out := &indexing.Envelope{Mode: "search", Matches: []indexing.Match{}}
-	for _, ix := range cat.indexes {
-		env, err := ix.SearchN(query, n)
-		if err != nil {
-			return nil, err
-		}
-		out.Matches = append(out.Matches, env.Matches...)
+// search ranks the declarations of every index together, or of the
+// project alone.
+func (cat *catalog) search(query string, n int, project bool) (*indexing.Envelope, error) {
+	if project {
+		return indexing.Search(query, n, cat.project)
 	}
-	sort.SliceStable(out.Matches, func(i, j int) bool {
-		return out.Matches[i].Score > out.Matches[j].Score
-	})
-	if n >= 0 && len(out.Matches) > n {
-		out.Matches = out.Matches[:n]
-	}
-	return out, nil
+	return indexing.Search(query, n, cat.indexes...)
 }
 
 func (cat *catalog) edges(key string) ([]indexing.Edge, error) {

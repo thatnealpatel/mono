@@ -3,7 +3,7 @@
 // name is, what it refers to, and what refers to it. Answers are JSON
 // on stdout.
 //
-//	leandoc [-C DIR] query QUERY...
+//	leandoc [-C DIR] query [-project] QUERY...
 //	leandoc [-C DIR] decl SYMBOL
 //	leandoc [-C DIR] refs to|from SYMBOL
 //	leandoc [-C DIR] view [-addr ADDRESS] [-port PORT]
@@ -29,6 +29,13 @@
 // file, line, end_line, and a snippet of the docstring. The order is
 // the ranking; there is no score.
 //
+// The project, its dependencies, and the toolchain are ranked together,
+// as one corpus: a word counts by how rare it is in all of them. A
+// declaration whose name or key is QUERY is first. With -project the
+// matches are those of the project alone:
+//
+//	leandoc query -project strip trace
+//
 // A symbol in QUERY is searched as the word Mathlib names it by: "∑ ≤"
 // finds sum_le_sum, and statements that have those symbols, as "sum le"
 // does. An ASCII operator such as + or = is one only where it stands
@@ -36,8 +43,8 @@
 // letter such as ζ is a word. A docstring is searched by its words
 // only.
 //
-// A word of QUERY that starts with "-" is taken for a flag, and query
-// has none. After "--" every argument is a word.
+// A word of QUERY that starts with "-" is taken for a flag, and
+// -project is the only one. After "--" every argument is a word.
 //
 // # Reading a declaration
 //

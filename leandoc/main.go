@@ -42,7 +42,7 @@ func cli(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case "view":
 		return view(ctx, args[1:], stdout, stderr)
 	case "query":
-		words, err := queryWords(args[1:])
+		words, project, err := queryWords(args[1:])
 		if err != nil {
 			fmt.Fprintf(stderr, "leandoc query: %v\n", err)
 			usage(stderr)
@@ -50,7 +50,7 @@ func cli(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 		if len(words) > 0 {
 			answer = func(cat *catalog) error {
-				return writeQuery(stdout, cat, strings.Join(words, " "))
+				return writeQuery(stdout, cat, strings.Join(words, " "), project)
 			}
 		}
 	case "decl":
@@ -119,27 +119,29 @@ func usage(w io.Writer) {
 	fmt.Fprintln(w, "Run 'leandoc help' for the documentation.")
 }
 
-// queryWords returns the words of a query. An argument that starts
-// with "-" is a flag, and query takes none; after "--" every argument
-// is a word.
-func queryWords(args []string) ([]string, error) {
-	var words []string
+// queryWords returns the words of a query and whether it is of the
+// project alone. An argument that starts with "-" is a flag; after
+// "--" every argument is a word.
+func queryWords(args []string) (words []string, project bool, err error) {
 	for i, a := range args {
-		if a == "--" {
-			return append(words, args[i+1:]...), nil
+		switch {
+		case a == "--":
+			return append(words, args[i+1:]...), project, nil
+		case a == "-project" || a == "--project":
+			project = true
+		case strings.HasPrefix(a, "-"):
+			return nil, false, fmt.Errorf("unknown flag %s", a)
+		default:
+			words = append(words, a)
 		}
-		if strings.HasPrefix(a, "-") {
-			return nil, fmt.Errorf("unknown flag %s", a)
-		}
-		words = append(words, a)
 	}
-	return words, nil
+	return words, project, nil
 }
 
 // The matches are in order, best first, and the order is the answer:
 // a score says nothing more to a caller.
-func writeQuery(w io.Writer, cat *catalog, query string) error {
-	env, err := cat.search(query, -1)
+func writeQuery(w io.Writer, cat *catalog, query string, project bool) error {
+	env, err := cat.search(query, -1, project)
 	if err != nil {
 		return err
 	}

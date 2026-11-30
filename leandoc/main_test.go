@@ -42,6 +42,7 @@ func TestCLIUsage(t *testing.T) {
 		{"QueryFlagFirst", []string{"query", "-v", "boundary", "jet"}, "unknown flag -v"},
 		{"QueryFlagLast", []string{"query", "boundary", "jet", "-v"}, "unknown flag -v"},
 		{"QueryOnlyDashes", []string{"query", "--"}, ""},
+		{"QueryOnlyProject", []string{"query", "-project"}, ""},
 		{"DeclNoSymbol", []string{"decl"}, ""},
 		{"RefsNoDirection", []string{"refs", "Nat.add_comm"}, ""},
 		{"RefsBadDirection", []string{"refs", "of", "Nat.add_comm"}, ""},
@@ -59,7 +60,7 @@ func TestCLIUsage(t *testing.T) {
 				t.Errorf("status = %d, want %d", got, want)
 			}
 			got := stderr.String()
-			for _, want := range []string{tt.msg, "usage:\n\tleandoc [-C DIR] query QUERY...\n", "\tleandoc help\nRun 'leandoc help'"} {
+			for _, want := range []string{tt.msg, "usage:\n\tleandoc [-C DIR] query [-project] QUERY...\n", "\tleandoc help\nRun 'leandoc help'"} {
 				if !strings.Contains(got, want) {
 					t.Errorf("stderr = %q, want %q in it", got, want)
 				}
@@ -132,21 +133,26 @@ func TestCLIViewNoProject(t *testing.T) {
 
 func TestQueryWords(t *testing.T) {
 	tests := []struct {
-		args []string
-		want []string
+		args    []string
+		want    []string
+		project bool
 	}{
-		{[]string{"boundary", "jet"}, []string{"boundary", "jet"}},
-		{[]string{"eight-knot"}, []string{"eight-knot"}},
-		{[]string{"--", "-v", "--"}, []string{"-v", "--"}},
-		{[]string{"sum", "--", "-1"}, []string{"sum", "-1"}},
-		{[]string{"-v", "sum"}, nil},
-		{[]string{"sum", "-v"}, nil},
-		{[]string{"sum", "-"}, nil},
+		{[]string{"boundary", "jet"}, []string{"boundary", "jet"}, false},
+		{[]string{"eight-knot"}, []string{"eight-knot"}, false},
+		{[]string{"--", "-v", "--"}, []string{"-v", "--"}, false},
+		{[]string{"sum", "--", "-1"}, []string{"sum", "-1"}, false},
+		{[]string{"-project", "sum"}, []string{"sum"}, true},
+		{[]string{"sum", "-project", "le"}, []string{"sum", "le"}, true},
+		{[]string{"sum", "--", "-project"}, []string{"sum", "-project"}, false},
+		{[]string{"-v", "sum"}, nil, false},
+		{[]string{"sum", "-v"}, nil, false},
+		{[]string{"-project", "sum", "-v"}, nil, false},
+		{[]string{"sum", "-"}, nil, false},
 	}
 	for _, tt := range tests {
-		got, err := queryWords(tt.args)
-		if !slices.Equal(got, tt.want) || (err != nil) != (tt.want == nil) {
-			t.Errorf("queryWords(%q) = %q, %v, want %q", tt.args, got, err, tt.want)
+		got, project, err := queryWords(tt.args)
+		if !slices.Equal(got, tt.want) || project != tt.project || (err != nil) != (tt.want == nil) {
+			t.Errorf("queryWords(%q) = %q, %v, %v, want %q, %v", tt.args, got, project, err, tt.want, tt.project)
 		}
 	}
 }
