@@ -98,6 +98,12 @@
 // each from the root. The answer is the view as worked out, its graph,
 // and the number of open pages.
 //
+// Only the keys in open have their refs drawn, and the root is no
+// exception: a view of a root alone is one node. A view that cannot be
+// read is refused and not drawn as another: a field that is not one of
+// these, a key that is no declaration, a select the view does not
+// draw, and a reveal the root does not reach are all errors.
+//
 // # Reference: indexing
 //
 // The project, its packages, and the toolchain each have an index. The
@@ -123,6 +129,7 @@
 //	GET  /api/search?q=    what query answers, cut to the best 30; also limit
 //	GET  /api/decl?key=    what decl answers for a key or a name
 //	GET  /api/graph?root=  the graph of a view; also open, pin, statements, all
+//	                       open= and pin= once for each key; statements=1, all=1
 //	POST /api/jump         set the view of every open page
 //	GET  /api/events       the views posted, as a page listens for them
 //

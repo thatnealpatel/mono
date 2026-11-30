@@ -192,23 +192,12 @@ func (v *viewer) handler() http.Handler {
 		writeJSON(w, a, err)
 	})
 	mux.HandleFunc("GET /api/graph", func(w http.ResponseWriter, r *http.Request) {
-		if err := r.ParseForm(); err != nil {
-			writeStatus(w, http.StatusBadRequest, nil, err)
-			return
-		}
-		q := &graphQuery{
-			root:       r.Form.Get("root"),
-			open:       set(r.Form["open"]),
-			pinned:     set(r.Form["pin"]),
-			statements: r.Form.Get("statements") != "",
-			all:        r.Form.Get("all") != "",
-		}
-		root, err := v.cat.find(q.root)
+		q, err := graphParams(r)
 		if err != nil {
 			writeJSON(w, nil, err)
 			return
 		}
-		g, err := buildGraph(q, nodeOf(root), v.linksOf)
+		g, err := v.graph(q)
 		writeJSON(w, g, err)
 	})
 	mux.HandleFunc("POST /api/jump", func(w http.ResponseWriter, r *http.Request) {
@@ -230,15 +219,94 @@ func (v *viewer) handler() http.Handler {
 	return mux
 }
 
+// A paramError is a parameter view cannot read.
+type paramError struct{ msg string }
+
+func (e *paramError) Error() string { return e.msg }
+
+// An undrawnError is a selection the view does not draw.
+type undrawnError struct{ key string }
+
+func (e *undrawnError) Error() string { return "select " + e.key + " is not drawn in the view" }
+
+// graphParams reads the query of /api/graph. A parameter it does not
+// know, or cannot read, is an error: the graph of some other view
+// would pass for the one asked for.
+func graphParams(r *http.Request) (*graphQuery, error) {
+	if err := r.ParseForm(); err != nil {
+		return nil, &paramError{err.Error()}
+	}
+	q := &graphQuery{root: r.Form.Get("root"), open: set(r.Form["open"]), pinned: set(r.Form["pin"])}
+	for name, values := range r.Form {
+		var flag *bool
+		switch name {
+		case "root":
+			if len(values) > 1 {
+				return nil, &paramError{"root is given more than once"}
+			}
+			continue
+		case "open", "pin":
+			continue
+		case "statements":
+			flag = &q.statements
+		case "all":
+			flag = &q.all
+		default:
+			return nil, &paramError{"unknown parameter " + name}
+		}
+		on, err := strconv.ParseBool(values[len(values)-1])
+		if err != nil {
+			return nil, &paramError{fmt.Sprintf("%s=%s is not 1 or 0", name, values[len(values)-1])}
+		}
+		*flag = on
+	}
+	return q, nil
+}
+
+// graph lays out the view q asks for. Each key of q must be a
+// declaration, so that a key misspelled, or two given as one, is not
+// taken for a node with nothing to draw.
+func (v *viewer) graph(q *graphQuery) (*graph, error) {
+	root, err := v.cat.find(q.root)
+	if err != nil {
+		return nil, err
+	}
+	for _, ks := range []map[string]bool{q.open, q.pinned} {
+		for _, key := range keys(ks) {
+			if err := v.known(key); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return buildGraph(q, nodeOf(root), v.linksOf)
+}
+
+func (v *viewer) known(key string) error {
+	n, err := v.node(key)
+	if err != nil {
+		return err
+	}
+	if !n.Known {
+		return fmt.Errorf("%w: %s", errNoDecl, key)
+	}
+	return nil
+}
+
 // writeJSON answers with v, or with err as {"error": ...} under the
 // status that fits it, so that every answer of /api can be piped to jq.
 func writeJSON(w http.ResponseWriter, v any, err error) {
-	var lost *unreachedError
+	var (
+		lost    *unreachedError
+		undrawn *undrawnError
+		param   *paramError
+	)
 	status := http.StatusOK
 	switch {
 	case errors.Is(err, errNoDecl):
 		status = http.StatusNotFound
-	case errors.As(err, &lost):
+	case errors.As(err, &param):
+		status = http.StatusBadRequest
+	case errors.As(err, &lost), errors.As(err, &undrawn):
 		status = http.StatusUnprocessableEntity
 	case err != nil:
 		status = http.StatusInternalServerError
@@ -260,10 +328,6 @@ func writeStatus(w http.ResponseWriter, status int, v any, err error) {
 // resolve lays out the view j asks for and leaves
 // in j what a page is to hold.
 func (v *viewer) resolve(j *jump) (*graph, error) {
-	root, err := v.cat.find(j.Root)
-	if err != nil {
-		return nil, err
-	}
 	q := &graphQuery{
 		root:       j.Root,
 		open:       set(j.Open),
@@ -271,18 +335,28 @@ func (v *viewer) resolve(j *jump) (*graph, error) {
 		statements: j.Statements,
 		all:        j.All,
 	}
+	if _, err := v.cat.find(j.Root); err != nil {
+		return nil, err
+	}
+	for _, key := range j.Reveal {
+		if err := v.known(key); err != nil {
+			return nil, err
+		}
+	}
 	if err := q.reveal(j.Reveal, v.linksOf); err != nil {
 		return nil, err
 	}
-	g, err := buildGraph(q, nodeOf(root), v.linksOf)
+	g, err := v.graph(q)
 	if err != nil {
 		return nil, err
 	}
-	if !slices.ContainsFunc(g.Nodes, func(n graphNode) bool { return n.Key == j.Select }) {
+	switch {
+	case j.Select == "" && len(j.Reveal) > 0:
+		j.Select = j.Reveal[0]
+	case j.Select == "":
 		j.Select = j.Root
-		if len(j.Reveal) > 0 {
-			j.Select = j.Reveal[0]
-		}
+	case !slices.ContainsFunc(g.Nodes, func(n graphNode) bool { return n.Key == j.Select }):
+		return nil, &undrawnError{j.Select}
 	}
 	j.Open, j.Pin, j.Reveal = keys(q.open), keys(q.pinned), nil
 	return g, nil
@@ -384,7 +458,7 @@ func (cat *catalog) find(key string) (indexing.Match, error) {
 			}
 		}
 	}
-	return indexing.Match{}, errNoDecl
+	return indexing.Match{}, fmt.Errorf("%w: %s", errNoDecl, key)
 }
 
 // pick answers as query does, with the n best matches. A name leads

@@ -470,6 +470,35 @@ func TestView(t *testing.T) {
 		t.Errorf("html = %q, want %q", got, want)
 	}
 
+	// A view that cannot be read is refused,
+	// not drawn as some other view.
+	for _, tt := range []struct {
+		query string
+		want  int
+	}{
+		{"root=Demo.sealed_twice", http.StatusOK},
+		{"root=Demo.sealed_twice&open=Demo.sealed_twice&pin=Demo.sealed&statements=1&all=0", http.StatusOK},
+		{"", http.StatusNotFound},
+		{"root=Demo.sealed_twice&open=nope", http.StatusNotFound},
+		{"root=Demo.sealed_twice&open=Demo.sealed_twice,Demo.sealed_eq", http.StatusNotFound},
+		{"root=Demo.sealed_twice&pin=nope", http.StatusNotFound},
+		{"root=Demo.sealed_twice&all=banana", http.StatusBadRequest},
+		{"root=Demo.sealed_twice&statements=", http.StatusBadRequest},
+		{"root=Demo.sealed_twice&opens=Demo.sealed_twice", http.StatusBadRequest},
+		{"root=Demo.sealed_twice&root=Demo.sealed_eq", http.StatusBadRequest},
+	} {
+		var g graph
+		if got := get("/api/graph?"+tt.query, &g); got != tt.want {
+			t.Errorf("graph?%s: status = %d, want %d", tt.query, got, tt.want)
+		}
+	}
+	// The root is drawn closed unless it is open, as any node is.
+	var closed graph
+	get("/api/graph?root=Demo.sealed_twice", &closed)
+	if got, want := shape(&closed), "Demo.sealed_twice@0+"; got != want {
+		t.Errorf("graph of a root that is not open = %s, want %s", got, want)
+	}
+
 	var g graph
 	get("/api/graph?root=Demo.sealed_twice&open=Demo.sealed_twice&open=Demo.sealed_eq", &g)
 	nodes, edges := strings.Fields(shape(&g)), strings.Fields(edgesOf(&g))
@@ -491,7 +520,10 @@ func TestJump(t *testing.T) {
 	// Close waits for the streams, which end
 	// with the cleanups registered after it.
 	t.Cleanup(srv.Close)
-	const aux = "_private.Demo.Sealed.0.Demo.sealed_aux"
+	const (
+		aux    = "_private.Demo.Sealed.0.Demo.sealed_aux"
+		helper = "_private.Demo.Basic.0.Demo.helper"
+	)
 
 	type event struct {
 		id, name string
@@ -558,6 +590,11 @@ func TestJump(t *testing.T) {
 		{"UnknownField", `{"root": "Demo.sealed_twice", "pinned": []}`, http.StatusBadRequest},
 		{"UnknownRoot", `{"root": "Demo.nothing"}`, http.StatusNotFound},
 		{"Unreached", `{"root": "Demo.sealed_twice", "reveal": ["Demo.uses_helper"]}`, http.StatusUnprocessableEntity},
+		{"UnknownReveal", `{"root": "Demo.sealed_twice", "reveal": ["Demo.nothing"]}`, http.StatusNotFound},
+		{"UnknownOpen", `{"root": "Demo.sealed_twice", "open": ["Demo.nothing"]}`, http.StatusNotFound},
+		{"UnknownPin", `{"root": "Demo.sealed_twice", "pin": ["Demo.nothing"]}`, http.StatusNotFound},
+		{"UnknownSelect", `{"root": "Demo.uses_helper", "open": ["Demo.uses_helper"], "select": "Demo.nothing"}`, http.StatusUnprocessableEntity},
+		{"UndrawnSelect", `{"root": "Demo.uses_helper", "select": "` + helper + `"}`, http.StatusUnprocessableEntity},
 	} {
 		if got := post(tt.body, nil); got != tt.want {
 			t.Errorf("%s: status = %d, want %d", tt.name, got, tt.want)
@@ -594,7 +631,7 @@ func TestJump(t *testing.T) {
 		t.Errorf("page that missed the jump heard %+v, want %+v", got, want)
 	}
 	res = jumped{}
-	if got, want := post(`{"root": "Demo.uses_helper", "open": ["Demo.uses_helper"], "select": "Demo.nothing"}`, &res), http.StatusOK; got != want {
+	if got, want := post(`{"root": "Demo.uses_helper", "open": ["Demo.uses_helper"]}`, &res), http.StatusOK; got != want {
 		t.Fatalf("second jump: status = %d, want %d", got, want)
 	}
 	if got, want := res.Pages, 4; got != want {
