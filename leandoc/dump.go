@@ -24,13 +24,14 @@ var dumpSource []byte
 // dumpVersion is part of every index key.
 // Bump it when dump.lean or the records
 // made from its output change meaning.
-const dumpVersion = 2
+const dumpVersion = 3
 
 type decl struct {
 	Name      string   `json:"name"`
 	Key       string   `json:"key"`
 	Kind      string   `json:"kind"`
-	Module    string   `json:"module"`
+	Module    string   `json:"module"` // has the declaration
+	Source    string   `json:"source"` // has its lines
 	Statement string   `json:"statement"`
 	Doc       string   `json:"doc"`
 	Line      int      `json:"line"`

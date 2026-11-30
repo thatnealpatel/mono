@@ -113,16 +113,26 @@ func buildCorpus(ctx context.Context, root, path string, env *lakeEnv, c *corpus
 		names[i] = m.name
 	}
 	files := make(map[string]string)
+	// Lean makes a declaration such as X.eq_def in whichever module
+	// first needs it, so modules that cannot be imported together
+	// can each have made the same one.
+	made := make(map[string]bool)
 	var n atomic.Int64
 	stop := spin(stderr, func() string {
 		return fmt.Sprintf("leandoc: indexing %d %s modules: %d declarations in %s",
 			len(c.mods), c.kind, n.Load(), time.Since(start).Round(time.Second))
 	})
 	err = dump(ctx, root, names, func(d decl) error {
-		file, ok := files[d.Module]
+		if d.Source != d.Module {
+			if made[d.Key] {
+				return nil
+			}
+			made[d.Key] = true
+		}
+		file, ok := files[d.Source]
 		if !ok {
-			file = env.sourceOf(root, d.Module)
-			files[d.Module] = file
+			file = env.sourceOf(root, d.Source)
+			files[d.Source] = file
 		}
 		n.Add(1)
 		return b.Add(d.record(file))

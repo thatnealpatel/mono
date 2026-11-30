@@ -238,10 +238,13 @@ func TestLookup(t *testing.T) {
 				"public theorem sealed_twice : sealed + sealed = 14 := by\n" +
 				"  rw [sealed_eq]",
 		}},
+		// Unfold.lean, Twin.lean, and Twin2.lean each made it,
+		// from the definition in Basic.lean.
 		{"GeneratedInOtherModule", indexing.Match{
 			Name: "Demo.second.eq_def",
 			Kind: "theorem", Signature: "Demo.second.eq_def : Demo.second = Demo.first + 1",
-			File: "Src/Demo/Unfold.lean",
+			File: basic, Line: 12, EndLine: 12,
+			Body: "def second : Nat := first + 1",
 		}},
 	}
 	for _, tt := range tests {
@@ -251,6 +254,18 @@ func TestLookup(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("SameNameInTwoModules", func(t *testing.T) {
+		env := lookup(t, cat, "Demo.twin")
+		var files []string
+		for _, m := range env.Matches {
+			files = append(files, m.File)
+		}
+		slices.Sort(files)
+		if want := []string{"Src/Demo/Twin.lean", "Src/Demo/Twin2.lean"}; !slices.Equal(files, want) {
+			t.Errorf("files of Demo.twin = %v, want %v", files, want)
+		}
+	})
 
 	t.Run("ByKey", func(t *testing.T) {
 		if got, want := exact(t, cat, "_private.Demo.Basic.0.Demo.helper").Name, "Demo.helper"; got != want {

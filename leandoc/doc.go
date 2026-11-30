@@ -50,7 +50,9 @@
 //
 // A key is the name, except for a private declaration, whose match has
 // both. A declaration that an attribute such as to_additive generated
-// has the lines that generated it as its body.
+// has the lines that generated it as its body. One that Lean made on
+// demand, such as X.eq_def or X.congr_simp, has the file and lines of
+// X, whichever module first needed it.
 //
 // # Following references
 //
