@@ -3,11 +3,15 @@
 package indexing
 
 import (
+	"cmp"
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"net/url"
 	"os"
+	"slices"
+	"strconv"
 	"strings"
 
 	_ "modernc.org/sqlite"
@@ -487,31 +491,246 @@ func (ix *Index) candidates(final string) ([]string, error) {
 // carry a docstring snippet rather than the full docstring; use
 // Lookup for the full record.
 func (ix *Index) SearchN(query string, n int) (*Envelope, error) {
+	return Search(query, n, ix)
+}
+
+// The parameters of FTS5's bm25.
+const (
+	bm25K1 = 1.2
+	bm25B  = 0.75
+)
+
+// A posting is a declaration that has a term.
+type posting struct {
+	id   int64
+	rank float64 // of the term alone, as its index ranks it
+	size float64 // terms in the declaration
+}
+
+// A hit is a declaration that has a term of the query.
+type hit struct {
+	index int
+	id    int64
+	score float64
+}
+
+// Search ranks the declarations of the indexes together, as
+// SearchN ranks those of one, and returns the n best, or all of
+// them if n is negative. The indexes must have the same tokenizer.
+//
+// A score is the BM25 of the declaration in the union of the
+// indexes. Each index ranks by its own statistics: a term that is
+// in most of a small index counts for little there, however rare
+// it is in the others, so the ranks of two indexes do not compare.
+// Search takes the frequency of each term in each declaration back
+// out of the rank its index gave it, and scores it by how rare the
+// term is and how long declarations are in all the indexes.
+func Search(query string, n int, indexes ...*Index) (*Envelope, error) {
 	env := &Envelope{Mode: "search", Matches: []Match{}}
-	terms := ix.tok.Tokenize(query)
+	if len(indexes) == 0 {
+		return env, nil
+	}
+	var terms []string
+	for _, t := range indexes[0].tok.Tokenize(query) {
+		if !slices.Contains(terms, t) {
+			terms = append(terms, t)
+		}
+	}
 	if len(terms) == 0 {
 		return env, nil
 	}
-	rows, err := ix.db.Query(`select d.name, d.qualname, d.kind, d.signature, d.file, d.line,
-			d.end_line, d.key, d.unresolved, snippet(fts, 2, '', '', '…', 16), -rank
+
+	var rows, size float64 // of all the indexes
+	local := make([]totals, len(indexes))
+	postings := make([][][]posting, len(indexes)) // by index, then term
+	for i, ix := range indexes {
+		var err error
+		if local[i], err = ix.totals(); err != nil {
+			return nil, err
+		}
+		rows += local[i].rows
+		size += local[i].size
+		for _, t := range terms {
+			ps, err := ix.postings(t)
+			if err != nil {
+				return nil, err
+			}
+			postings[i] = append(postings[i], ps)
+		}
+	}
+
+	scores := make([]map[int64]float64, len(indexes))
+	for i := range indexes {
+		scores[i] = make(map[int64]float64)
+	}
+	for t := range terms {
+		var with float64
+		for i := range indexes {
+			with += float64(len(postings[i][t]))
+		}
+		weight := idf(rows, with)
+		for i := range indexes {
+			ps := postings[i][t]
+			localWeight := idf(local[i].rows, float64(len(ps)))
+			for _, p := range ps {
+				// rank = weight × f×(k1+1) / (f + k), for the
+				// frequency f of the term in the declaration.
+				r := p.rank / localWeight
+				f := r * local[i].norm(p.size) / (bm25K1 + 1 - r)
+				k := bm25K1 * (1 - bm25B + bm25B*p.size*rows/size)
+				scores[i][p.id] += weight * f * (bm25K1 + 1) / (f + k)
+			}
+		}
+	}
+
+	var hits []hit
+	for i := range indexes {
+		for id, score := range scores[i] {
+			hits = append(hits, hit{i, id, score})
+		}
+	}
+	slices.SortFunc(hits, func(a, b hit) int {
+		return cmp.Or(cmp.Compare(b.score, a.score), cmp.Compare(a.index, b.index), cmp.Compare(a.id, b.id))
+	})
+	if n >= 0 && len(hits) > n {
+		hits = hits[:n]
+	}
+
+	want := make([][]int64, len(indexes))
+	for _, h := range hits {
+		want[h.index] = append(want[h.index], h.id)
+	}
+	found := make([]map[int64]Match, len(indexes))
+	for i, ix := range indexes {
+		var err error
+		if found[i], err = ix.matches(matchExpr(terms), want[i]); err != nil {
+			return nil, err
+		}
+	}
+	for _, h := range hits {
+		m := found[h.index][h.id]
+		m.Score = h.score
+		env.Matches = append(env.Matches, m)
+	}
+	return env, nil
+}
+
+// idf is the weight FTS5's bm25 gives a term that with of rows
+// declarations have.
+func idf(rows, with float64) float64 {
+	if w := math.Log((rows - with + 0.5) / (with + 0.5)); w > 0 {
+		return w
+	}
+	return 1e-6
+}
+
+// totals are the sizes of an index.
+type totals struct {
+	rows float64 // declarations
+	size float64 // terms in them
+}
+
+// norm is the k of BM25 for a declaration of size terms.
+func (t totals) norm(size float64) float64 {
+	return bm25K1 * (1 - bm25B + bm25B*size*t.rows/t.size)
+}
+
+// totals reads the record FTS5 keeps of its averages: the number
+// of rows, then the number of terms in each column, as varints.
+func (ix *Index) totals() (totals, error) {
+	var block []byte
+	if err := ix.db.QueryRow("select block from fts_data where id = 1").Scan(&block); err != nil {
+		return totals{}, fmt.Errorf("indexing: totals: %w", err)
+	}
+	var t totals
+	t.rows, block = varint(block)
+	for len(block) > 0 {
+		var n float64
+		n, block = varint(block)
+		t.size += n
+	}
+	return t, nil
+}
+
+// postings returns the declarations that have the term.
+func (ix *Index) postings(term string) ([]posting, error) {
+	rows, err := ix.db.Query(`select fts.rowid, -rank, s.sz
+		from fts join fts_docsize s on s.id = fts.rowid
+		where fts match ?`, matchExpr([]string{term}))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []posting
+	for rows.Next() {
+		var p posting
+		var sizes []byte
+		if err := rows.Scan(&p.id, &p.rank, &sizes); err != nil {
+			return nil, err
+		}
+		for len(sizes) > 0 {
+			var n float64
+			n, sizes = varint(sizes)
+			p.size += n
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// varint reads one SQLite varint from the front of b: seven bits
+// to a byte, most significant first, and all eight of a ninth.
+func varint(b []byte) (float64, []byte) {
+	var v uint64
+	for i, c := range b {
+		if i == 8 {
+			return float64(v<<8 | uint64(c)), b[9:]
+		}
+		v = v<<7 | uint64(c&0x7f)
+		if c < 0x80 {
+			return float64(v), b[i+1:]
+		}
+	}
+	return float64(v), nil
+}
+
+// matches returns the declarations with the given ids as Search
+// reports them, with the snippet that expr selects.
+func (ix *Index) matches(expr string, ids []int64) (map[int64]Match, error) {
+	out := make(map[int64]Match, len(ids))
+	if len(ids) == 0 {
+		return out, nil
+	}
+	query := `select d.id, d.name, d.qualname, d.kind, d.signature, d.file, d.line,
+			d.end_line, d.key, d.unresolved, snippet(fts, 2, '', '', '…', 16)
 		from fts join decls d on d.id = fts.rowid
-		where fts match ? order by rank limit ?`, matchExpr(terms), n)
+		where fts match ?`
+	// Few enough to name; otherwise every match is read.
+	if len(ids) <= 500 {
+		list := make([]string, len(ids))
+		for i, id := range ids {
+			list[i] = strconv.FormatInt(id, 10)
+		}
+		query += " and fts.rowid in (" + strings.Join(list, ",") + ")"
+	}
+	rows, err := ix.db.Query(query, expr)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	for rows.Next() {
+		var id int64
 		var m Match
-		if err := rows.Scan(&m.Name, &m.Qualname, &m.Kind, &m.Signature, &m.File, &m.Line,
-			&m.EndLine, &m.Key, &m.Unresolved, &m.Snippet, &m.Score); err != nil {
+		if err := rows.Scan(&id, &m.Name, &m.Qualname, &m.Kind, &m.Signature, &m.File, &m.Line,
+			&m.EndLine, &m.Key, &m.Unresolved, &m.Snippet); err != nil {
 			return nil, err
 		}
 		if m.Key == m.Name {
 			m.Key = ""
 		}
-		env.Matches = append(env.Matches, m)
+		out[id] = m
 	}
-	return env, rows.Err()
+	return out, rows.Err()
 }
 
 func matchExpr(terms []string) string {

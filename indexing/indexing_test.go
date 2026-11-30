@@ -3,6 +3,7 @@ package indexing
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -252,6 +253,159 @@ func TestSearchN(t *testing.T) {
 	}
 	if got, want := env.Matches, all.Matches[:1]; !slices.Equal(got, want) {
 		t.Errorf("matches = %+v, want %+v", got, want)
+	}
+}
+
+// scores returns the score of each match by name and file.
+func scores(t *testing.T, env *Envelope) map[string]float64 {
+	t.Helper()
+	out := make(map[string]float64)
+	for _, m := range env.Matches {
+		out[m.Name+" "+m.File] = m.Score
+	}
+	if len(out) != len(env.Matches) {
+		t.Fatalf("names and files of the matches are not distinct: %+v", env.Matches)
+	}
+	return out
+}
+
+func near(a, b float64) bool { return math.Abs(a-b) <= 1e-9*math.Max(1, math.Abs(b)) }
+
+// The score of Search is the rank of FTS5 where there is one index.
+func TestSearchScoreIsRank(t *testing.T) {
+	ix := build(t, corpus)
+	const q = "group homomorphism add comm nat"
+	env, err := Search(q, -1, ix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := scores(t, env)
+	rows, err := ix.db.Query(`select d.name || ' ' || d.file, -rank from fts join decls d on d.id = fts.rowid
+		where fts match ?`, matchExpr(wordTokenizer{}.Tokenize(q)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	n := 0
+	for rows.Next() {
+		var key string
+		var want float64
+		if err := rows.Scan(&key, &want); err != nil {
+			t.Fatal(err)
+		}
+		n++
+		if !near(got[key], want) {
+			t.Errorf("score of %s = %v, want the rank %v", key, got[key], want)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if n < 3 || n != len(got) {
+		t.Errorf("%d rows ranked and %d matches, want the same and at least 3", n, len(got))
+	}
+}
+
+// Two indexes are ranked as the one index of all their
+// declarations would be. Each alone ranks its own differently: in
+// the small one every declaration has "strip", so the word counts
+// for nothing there, and its best match would be last.
+func TestSearchAcrossIndexes(t *testing.T) {
+	small := []Record{
+		{Name: "Proj.strip_trace", Kind: "theorem", Signature: "Proj.strip_trace : strip trace bound"},
+		{Name: "Proj.strip_width", Kind: "theorem", Signature: "Proj.strip_width : strip width", Docstring: "The strip is wide."},
+		{Name: "Proj.strip_edge", Kind: "def", Signature: "Proj.strip_edge : strip edge of the long boundary curve"},
+	}
+	large := []Record{
+		{Name: "Lib.trace_strip", Kind: "theorem", Signature: "Lib.trace_strip : trace on a strip", Docstring: "A trace."},
+		{Name: "Lib.trace", Kind: "def", Signature: "Lib.trace : matrix trace"},
+	}
+	for i := range 40 {
+		large = append(large, Record{
+			Name: fmt.Sprintf("Lib.filler%02d", i), Kind: "theorem",
+			Signature: strings.Repeat("filler ", i%7+1), Docstring: "Nothing of note.",
+		})
+	}
+	const q = "strip trace"
+
+	one, err := build(t, slices.Concat(small, large)).SearchN(q, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := scores(t, one)
+	if len(want) != 5 {
+		t.Fatalf("one index matched %d, want 5: %+v", len(want), one.Matches)
+	}
+
+	a, b := build(t, small), build(t, large)
+	both, err := Search(q, -1, a, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := scores(t, both)
+	for name, w := range want {
+		if !near(got[name], w) {
+			t.Errorf("score of %s = %v, want %v as in one index", name, got[name], w)
+		}
+	}
+	if len(got) != len(want) {
+		t.Errorf("matched %d, want %d", len(got), len(want))
+	}
+	if top := both.Matches[0].Name; top != "Proj.strip_trace" {
+		t.Errorf("top = %s, want Proj.strip_trace", top)
+	}
+	for i, m := range both.Matches {
+		if m.Snippet == "" && m.Name != "Proj.strip_trace" && m.Name != "Proj.strip_edge" && m.Name != "Lib.trace" {
+			t.Errorf("%s: missing snippet", m.Name)
+		}
+		if i > 0 && both.Matches[i-1].Score < m.Score {
+			t.Errorf("scores not descending at %d: %+v", i, both.Matches)
+		}
+	}
+
+	// Ranked apart, the best of the small index is below the large one's.
+	alone, err := a.SearchN(q, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lib, err := b.SearchN(q, -1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if alone.Matches[0].Score >= lib.Matches[len(lib.Matches)-1].Score {
+		t.Errorf("fixture no longer shows ranks that do not compare: %+v, %+v", alone.Matches, lib.Matches)
+	}
+
+	first, err := Search(q, 2, a, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(first.Matches, both.Matches[:2]) {
+		t.Errorf("Search of 2 = %+v, want %+v", first.Matches, both.Matches[:2])
+	}
+	none, err := Search(q, -1)
+	if err != nil || none.Mode != "search" || none.Matches == nil || len(none.Matches) != 0 {
+		t.Errorf("Search of no indexes = %+v, %v", none, err)
+	}
+}
+
+func TestVarint(t *testing.T) {
+	tests := []struct {
+		in   []byte
+		want float64
+		rest int
+	}{
+		{[]byte{0x00}, 0, 0},
+		{[]byte{0x7f, 0x01}, 127, 1},
+		{[]byte{0x81, 0x00}, 128, 0},
+		{[]byte{0x82, 0xac, 0x3b, 0x05}, 2<<14 | 0x2c<<7 | 0x3b, 1},
+		{[]byte{0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x09}, math.MaxUint64, 1},
+	}
+	for _, tt := range tests {
+		got, rest := varint(tt.in)
+		if got != tt.want || len(rest) != tt.rest {
+			t.Errorf("varint(% x) = %v and %d left, want %v and %d", tt.in, got, len(rest), tt.want, tt.rest)
+		}
 	}
 }
 
