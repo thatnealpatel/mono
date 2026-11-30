@@ -1,5 +1,9 @@
 import Demo.Basic
 
+/-! # Twins
+
+Source: `fixture-note-17`, lines 3–9. -/
+
 namespace Demo
 
 /-- Twin.lean and Twin2.lean both have this name, so

@@ -1,7 +1,8 @@
 /-
 dump.lean writes one JSON object per declaration of
 the modules listed in its argument file, one module
-name per line. leandoc runs it with the project's own
+name per line, and one per module that has module
+docstrings. leandoc runs it with the project's own
 toolchain, through `lake env lean --run`, so the
 records describe the build that is on disk.
 
@@ -93,6 +94,27 @@ def record (mod : Name) (n : Name) (ci : ConstantInfo) : MetaM Json := do
     ("typeRefs", names (refsOf env n ci.type)),
     ("valueRefs", names ((value.map (refsOf env n)).getD {}))]
 
+/-- The record of a module that has module docstrings:
+all of them as its doc, and the lines of the first, which
+is the header of the file. A source note cited there is
+then found as a docstring is. -/
+def moduleRecord (env : Environment) (mod : Name) : Option Json := do
+  let docs ← getModuleDoc? env mod
+  let first ← docs[0]?
+  return .mkObj [
+    ("name", .str mod.toString),
+    ("key", .str mod.toString),
+    ("kind", .str "module"),
+    ("module", .str mod.toString),
+    ("source", .str mod.toString),
+    ("statement", .str s!"module {mod}"),
+    ("doc", .str ("\n\n".intercalate (docs.map (·.doc.trimAscii.toString)).toList)),
+    ("line", .num first.declarationRange.pos.line),
+    ("endLine", .num first.declarationRange.endPos.line),
+    ("hasValue", .bool false),
+    ("typeRefs", .arr #[]),
+    ("valueRefs", .arr #[])]
+
 unsafe def main (args : List String) : IO UInt32 := do
   let usage := "usage: dump.lean <module-list-file> <shard> <shards>"
   let [listFile, shard, shards] := args | IO.eprintln usage; return 2
@@ -116,5 +138,8 @@ unsafe def main (args : List String) : IO UInt32 := do
       unless wanted.contains mod do continue
       out.putStrLn (← record mod n ci).compress
   let _ ← act.run'.toIO ctx { env }
+  for mod in mods do
+    if mod.hash.toNat % shards != shard then continue
+    if let some r := moduleRecord env mod then out.putStrLn r.compress
   out.flush
   return 0

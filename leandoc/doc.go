@@ -44,6 +44,11 @@
 // answers "mode": "miss" with candidates, the names that share the last
 // dotted component.
 //
+// A module with module docstrings has a match too, of kind "module",
+// under the name of the module: its docstring is all of them, and its
+// lines are the first, the header of the file. So a query finds what a
+// file header cites.
+//
 // The lines from line to end_line are the declaration as Lean ranges
 // it, and body is those lines. They start at the docstring and the
 // attributes where there are any, not at the keyword.

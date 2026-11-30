@@ -309,6 +309,31 @@ func TestSearch(t *testing.T) {
 	}
 }
 
+func TestModuleDoc(t *testing.T) {
+	cat := openFixture(t, fixture(t))
+
+	want := indexing.Match{
+		Name: "Demo.Twin", Kind: "module", Signature: "module Demo.Twin",
+		Snippet: "# Twins\n\nSource: `fixture-note-17`, lines 3–9.",
+		File:    "Src/Demo/Twin.lean", Line: 3, EndLine: 5,
+	}
+	env := query(t, cat, "fixture-note-17")
+	if len(env.Matches) != 1 || env.Matches[0] != want {
+		t.Errorf("query fixture-note-17 = %+v, want only %+v", env.Matches, want)
+	}
+
+	want.Snippet = ""
+	want.Docstring = "# Twins\n\nSource: `fixture-note-17`, lines 3–9."
+	want.Body = "/-! # Twins\n\nSource: `fixture-note-17`, lines 3–9. -/"
+	if got := exact(t, cat, "Demo.Twin"); got != want {
+		t.Errorf("decl Demo.Twin = %+v, want %+v", got, want)
+	}
+	// A module with no docstring of its own has no record.
+	if env := lookup(t, cat, "Demo.Twin2"); env.Mode != "miss" {
+		t.Errorf("decl Demo.Twin2 = %+v, want a miss", env)
+	}
+}
+
 func TestEdges(t *testing.T) {
 	cat := openFixture(t, fixture(t))
 	const helper = "_private.Demo.Basic.0.Demo.helper"
