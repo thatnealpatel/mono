@@ -42,14 +42,15 @@ func cli(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	case "view":
 		return view(ctx, args[1:], stderr)
 	case "query":
-		words := args[1:]
-		verbose := len(words) > 0 && words[len(words)-1] == "-v"
-		if verbose {
-			words = words[:len(words)-1]
+		words, err := queryWords(args[1:])
+		if err != nil {
+			fmt.Fprintf(stderr, "leandoc query: %v\n", err)
+			usage(stderr)
+			return 2
 		}
 		if len(words) > 0 {
 			answer = func(cat *catalog) error {
-				return writeQuery(stdout, cat, strings.Join(words, " "), verbose)
+				return writeQuery(stdout, cat, strings.Join(words, " "))
 			}
 		}
 	case "decl":
@@ -98,15 +99,32 @@ func usage(w io.Writer) {
 	}
 }
 
-func writeQuery(w io.Writer, cat *catalog, query string, verbose bool) error {
+// queryWords returns the words of a query. An argument that starts
+// with "-" is a flag, and query takes none; after "--" every argument
+// is a word.
+func queryWords(args []string) ([]string, error) {
+	var words []string
+	for i, a := range args {
+		if a == "--" {
+			return append(words, args[i+1:]...), nil
+		}
+		if strings.HasPrefix(a, "-") {
+			return nil, fmt.Errorf("unknown flag %s", a)
+		}
+		words = append(words, a)
+	}
+	return words, nil
+}
+
+// The matches are in order, best first, and the order is the answer:
+// a score says nothing more to a caller.
+func writeQuery(w io.Writer, cat *catalog, query string) error {
 	env, err := cat.search(query, -1)
 	if err != nil {
 		return err
 	}
-	if !verbose {
-		for i := range env.Matches {
-			env.Matches[i].Score = 0
-		}
+	for i := range env.Matches {
+		env.Matches[i].Score = 0
 	}
 	return json.NewEncoder(w).Encode(env)
 }

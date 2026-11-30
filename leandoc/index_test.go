@@ -122,9 +122,9 @@ func envelope(t *testing.T, write func(w io.Writer) error) indexing.Envelope {
 	return env
 }
 
-func query(t *testing.T, cat *catalog, q string, verbose bool) indexing.Envelope {
+func query(t *testing.T, cat *catalog, q string) indexing.Envelope {
 	t.Helper()
-	return envelope(t, func(w io.Writer) error { return writeQuery(w, cat, q, verbose) })
+	return envelope(t, func(w io.Writer) error { return writeQuery(w, cat, q) })
 }
 
 func lookup(t *testing.T, cat *catalog, name string) indexing.Envelope {
@@ -285,17 +285,12 @@ func TestLookup(t *testing.T) {
 func TestSearch(t *testing.T) {
 	cat := openFixture(t, fixture(t))
 
-	env := query(t, cat, "theorem from another module", false)
+	env := query(t, cat, "theorem from another module")
 	if env.Mode != "search" || len(env.Matches) == 0 {
 		t.Fatalf("env = %+v, want search matches", env)
 	}
 	if m := env.Matches[0]; m.Name != "Demo.sealed_twice" || m.Score != 0 || m.Body != "" {
 		t.Errorf("first match = %+v, want Demo.sealed_twice without score or body", m)
-	}
-
-	env = query(t, cat, "theorem from another module", true)
-	if env.Matches[0].Score <= 0 {
-		t.Errorf("score = %v, want positive", env.Matches[0].Score)
 	}
 }
 

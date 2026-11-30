@@ -3,7 +3,7 @@
 // name is, what it refers to, and what refers to it. Answers are JSON
 // on stdout.
 //
-//	leandoc [-C DIR] query QUERY... [-v]
+//	leandoc [-C DIR] query QUERY...
 //	leandoc [-C DIR] decl SYMBOL
 //	leandoc [-C DIR] refs to|from SYMBOL
 //	leandoc [-C DIR] view [-addr ADDRESS] [-port PORT]
@@ -25,8 +25,11 @@
 //
 // It answers "mode": "search" with every match, best first. It is never
 // cut short; pipe it through jq. A match has name, kind, signature,
-// file, line, end_line, and a snippet of the docstring. A final -v adds
-// the score of each.
+// file, line, end_line, and a snippet of the docstring. The order is
+// the ranking; there is no score.
+//
+// A word of QUERY that starts with "-" is taken for a flag, and query
+// has none. After "--" every argument is a word.
 //
 // # Reading a declaration
 //
@@ -105,7 +108,6 @@
 // # Reference: flags and exit status
 //
 //	-C      project root, given first (default: working directory)
-//	-v      include the BM25 score of each match of query, given last
 //	-addr   address view listens on (default: 127.0.0.1)
 //	-port   port view listens on (default: 8000)
 //

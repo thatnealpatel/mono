@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -17,7 +18,10 @@ func TestCLIUsage(t *testing.T) {
 		{"Help", []string{"help"}, 0},
 		{"NoArgs", nil, 2},
 		{"NoCommand", []string{"Nat.add_comm"}, 2},
-		{"QueryNoWords", []string{"query", "-v"}, 2},
+		{"QueryNoWords", []string{"query"}, 2},
+		{"QueryFlagFirst", []string{"query", "-v", "boundary", "jet"}, 2},
+		{"QueryFlagLast", []string{"query", "boundary", "jet", "-v"}, 2},
+		{"QueryOnlyDashes", []string{"query", "--"}, 2},
 		{"DeclNoSymbol", []string{"decl"}, 2},
 		{"RefsNoDirection", []string{"refs", "Nat.add_comm"}, 2},
 		{"RefsBadDirection", []string{"refs", "of", "Nat.add_comm"}, 2},
@@ -32,7 +36,7 @@ func TestCLIUsage(t *testing.T) {
 			if got, want := cli(t.Context(), tt.args, &stdout, &stderr), tt.want; got != want {
 				t.Errorf("status = %d, want %d", got, want)
 			}
-			if !strings.HasPrefix(stderr.String(), "Leandoc answers") {
+			if !strings.Contains(stderr.String(), "Leandoc answers") {
 				t.Errorf("stderr = %q, want usage", stderr.String())
 			}
 			if stdout.Len() != 0 {
@@ -108,5 +112,26 @@ func TestCLIView(t *testing.T) {
 				t.Errorf("stdout = %q, want empty", stdout.String())
 			}
 		})
+	}
+}
+
+func TestQueryWords(t *testing.T) {
+	tests := []struct {
+		args []string
+		want []string
+	}{
+		{[]string{"boundary", "jet"}, []string{"boundary", "jet"}},
+		{[]string{"eight-knot"}, []string{"eight-knot"}},
+		{[]string{"--", "-v", "--"}, []string{"-v", "--"}},
+		{[]string{"sum", "--", "-1"}, []string{"sum", "-1"}},
+		{[]string{"-v", "sum"}, nil},
+		{[]string{"sum", "-v"}, nil},
+		{[]string{"sum", "-"}, nil},
+	}
+	for _, tt := range tests {
+		got, err := queryWords(tt.args)
+		if !slices.Equal(got, tt.want) || (err != nil) != (tt.want == nil) {
+			t.Errorf("queryWords(%q) = %q, %v, want %q", tt.args, got, err, tt.want)
+		}
 	}
 }
