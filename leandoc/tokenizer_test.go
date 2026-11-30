@@ -48,9 +48,44 @@ func TestTokenize(t *testing.T) {
 			want:  nil,
 		},
 		{
-			name:  "symbolic filtered",
-			input: "→ ← ↔ ∀ ∃ ∈ := ≤ ≥",
+			name:  "symbols without a word",
+			input: "→ ← ↦ := => -> <- ¬ ∧ ∨ ⟨ ⟩ / - ( ) ,",
 			want:  nil,
+		},
+		{
+			name:  "symbols by their Mathlib names",
+			input: "∑ ≤ ↔ ∀ ∃ ∈ ∉ ≥ <= + =",
+			want:  []string{"sum", "le", "iff", "forall", "exists", "mem", "notmem", "ge", "le", "add", "eq"},
+		},
+		{
+			name:  "one letter that is not ASCII",
+			input: "ζ",
+			want:  []string{"ζ"},
+		},
+		{
+			name:  "symbols beside words",
+			input: "ζ(s) =0 a≤b ∑i, x<-y",
+			want:  []string{"ζ", "le", "sum"},
+		},
+		{
+			name:  "statement",
+			input: "∑ i ∈ s, f i ≤ ∑ i ∈ s, g i",
+			want:  []string{"sum", "mem", "le", "sum", "mem"},
+		},
+		{
+			name:  "ASCII punctuation inside a word",
+			input: "Proofs/Lemmas f(x)|y *bold* a+b",
+			want:  []string{"proofs", "lemmas", "bold"},
+		},
+		{
+			name:  "hyphenated",
+			input: "eight-knot-local-q-33",
+			want:  []string{"eight-knot-local-q-33"},
+		},
+		{
+			name:  "subscript",
+			input: "ZMod.χ₈",
+			want:  []string{"zmod", "χ₈", "zmod.χ₈"},
 		},
 		{
 			name:  "short tokens filtered",
@@ -60,7 +95,7 @@ func TestTokenize(t *testing.T) {
 		{
 			name:  "mixed real signature",
 			input: "theorem AccPt.nhds_inter {x : α}",
-			want:  []string{"theorem", "accpt", "acc", "pt", "nhds", "inter", "nhds_inter", "accpt.nhds_inter"},
+			want:  []string{"theorem", "accpt", "acc", "pt", "nhds", "inter", "nhds_inter", "accpt.nhds_inter", "α"},
 		},
 		{
 			name:  "all uppercase",

@@ -29,6 +29,13 @@
 // file, line, end_line, and a snippet of the docstring. The order is
 // the ranking; there is no score.
 //
+// A symbol in QUERY is searched as the word Mathlib names it by: "∑ ≤"
+// finds sum_le_sum, and statements that have those symbols, as "sum le"
+// does. An ASCII operator such as + or = is one only where it stands
+// alone, and brackets, arrows, and logical connectives have no word. A
+// letter such as ζ is a word. A docstring is searched by its words
+// only.
+//
 // A word of QUERY that starts with "-" is taken for a flag, and query
 // has none. After "--" every argument is a word.
 //

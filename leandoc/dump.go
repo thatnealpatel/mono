@@ -22,9 +22,11 @@ import (
 var dumpSource []byte
 
 // dumpVersion is part of every index key.
-// Bump it when dump.lean or the records
-// made from its output change meaning.
-const dumpVersion = 4
+// Bump it when dump.lean, the records
+// made from its output, or the terms
+// LeanTokenizer makes of them change
+// meaning.
+const dumpVersion = 5
 
 type decl struct {
 	Name      string   `json:"name"`

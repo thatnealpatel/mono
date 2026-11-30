@@ -309,6 +309,21 @@ func TestSearch(t *testing.T) {
 	}
 }
 
+func TestQuerySymbols(t *testing.T) {
+	cat := openFixture(t, fixture(t))
+
+	// zero_add' states 0 + n = n.
+	for _, q := range []string{"+ =", "zero +"} {
+		env := query(t, cat, q)
+		if !slices.ContainsFunc(env.Matches, func(m indexing.Match) bool { return m.Name == "Demo.zero_add'" }) {
+			t.Errorf("query %s has %d matches and not Demo.zero_add'", q, len(env.Matches))
+		}
+	}
+	if env := query(t, cat, "⟨ ⟩ :="); len(env.Matches) != 0 {
+		t.Errorf("query of symbols without words has %d matches, want 0", len(env.Matches))
+	}
+}
+
 func TestModuleDoc(t *testing.T) {
 	cat := openFixture(t, fixture(t))
 
