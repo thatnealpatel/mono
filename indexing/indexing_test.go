@@ -2,6 +2,7 @@ package indexing
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -179,6 +180,23 @@ func TestLookupMiss(t *testing.T) {
 	}
 	want := []string{"Extra.add_comm", "Nat.add_comm"}
 	if strings.Join(env.Candidates, ",") != strings.Join(want, ",") {
+		t.Errorf("candidates = %v, want %v", env.Candidates, want)
+	}
+}
+
+func TestLookupMissListsEveryCandidate(t *testing.T) {
+	var recs []Record
+	var want []string
+	for i := range 25 {
+		name := fmt.Sprintf("Space%02d.norm_phase", i)
+		recs = append(recs, Record{Name: name, Kind: "theorem"})
+		want = append(want, name)
+	}
+	env, err := build(t, recs).Lookup("norm_phase")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(env.Candidates, want) {
 		t.Errorf("candidates = %v, want %v", env.Candidates, want)
 	}
 }

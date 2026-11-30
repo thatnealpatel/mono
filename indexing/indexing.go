@@ -382,8 +382,8 @@ func (ix *Index) Close() error {
 
 // Lookup resolves an exact name or key. The mode
 // is "exact" when a declaration has it, and "miss"
-// otherwise, with candidates that share the same final
-// dotted component.
+// otherwise, with every name that has the same final
+// dotted component as its candidates.
 func (ix *Index) Lookup(name string) (*Envelope, error) {
 	rows, err := ix.db.Query(`select name, qualname, kind, signature, docstring, file, line, end_line, key, unresolved
 		from decls where name = ?1 or key = ?1 order by id`, name)
@@ -466,7 +466,7 @@ func (ix *Index) Sources(key, kind string) ([]string, error) {
 
 func (ix *Index) candidates(final string) ([]string, error) {
 	rows, err := ix.db.Query(`select distinct name from decls
-		where final = ? order by name limit 10`, final)
+		where final = ? order by name`, final)
 	if err != nil {
 		return nil, err
 	}
