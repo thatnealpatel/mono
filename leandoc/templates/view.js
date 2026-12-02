@@ -356,7 +356,7 @@ function restyle() {
   $('edges').append(...hot);  // draw them over the rest
 }
 
-function place(d) {
+function where(d) {
   return d.file && ` · ${d.file}${d.line ? `:${d.line}` : ''}`;
 }
 
@@ -368,7 +368,7 @@ function place(d) {
 function card(n) {
   const write = (d) => show($('card'),
     el('b', {}, n.name),
-    el('div', { class: 'meta' }, describe(n), d && place(d)),
+    el('div', { class: 'meta' }, describe(n), d && where(d)),
     d && el('pre', {}, d.signature));
   write(null);
   if (n.known) detail(n.key).then((d) => { if (hover === n.key) write(d); }, () => {});
@@ -539,7 +539,7 @@ async function select(key) {
   const statement = d.links.filter((l) => l.type);
   show(panel,
     el('h2', {}, d.name),
-    el('div', { class: 'meta' }, d.kind, place(d)),
+    el('div', { class: 'meta' }, d.kind, where(d)),
     d.key && el('div', { class: 'meta' }, d.key),
     el('pre', {}, d.signature),
     d.unresolved && el('p', { class: 'warn' },

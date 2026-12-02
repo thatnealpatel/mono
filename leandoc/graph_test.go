@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -203,5 +204,21 @@ func TestComponents(t *testing.T) {
 	}
 	if !(comp[3] < comp[1] && comp[1] < comp[0]) {
 		t.Errorf("comp = %v, want 3 before {1,2} before 0", comp)
+	}
+}
+
+// A script may declare a function twice, and the second is the one
+// every caller gets: view.js had a place that laid the graph out and
+// a place that wrote where a declaration is, and drew nothing.
+func TestViewScriptDeclaresEachFunctionOnce(t *testing.T) {
+	seen := make(map[string]bool)
+	for _, m := range regexp.MustCompile(`(?m)^(?:async )?function (\w+)\(`).FindAllStringSubmatch(viewScript, -1) {
+		if seen[m[1]] {
+			t.Errorf("view.js declares function %s more than once", m[1])
+		}
+		seen[m[1]] = true
+	}
+	if len(seen) < 20 {
+		t.Errorf("found %d functions in view.js, want all of them", len(seen))
 	}
 }
