@@ -68,8 +68,10 @@
 }
 .markdown math[display="block"] {
   display: block;
-  margin: 1em 0;
-  overflow-x: auto;
+  margin: 0.5em 0;
+  /* Leave room inside the scrollport for glyphs above and below the math box. */
+  padding-block: 0.5em;
+  overflow: auto hidden;
 }
 .markdown mtable.aligned {
   border-spacing: 0;
