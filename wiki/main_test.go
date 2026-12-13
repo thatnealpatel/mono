@@ -152,28 +152,73 @@ func TestRemoteError(t *testing.T) {
 	}
 }
 
+func run(args ...string) (code int, stdout, stderr string) {
+	var o, e bytes.Buffer
+	code = cli(args, &o, &e)
+	return code, o.String(), e.String()
+}
+
 func TestHelp(t *testing.T) {
+	for _, topic := range []string{"", "build", "article", "links", "search"} {
+		help := strings.TrimSpace("help " + topic)
+		code, out, errs := run(strings.Fields(help)...)
+		if code != 0 || errs != "" || !strings.HasPrefix(out, "usage: wiki "+topic) {
+			t.Errorf("wiki %s = %d, %q, %q", help, code, out, errs)
+		}
+		for _, flag := range []string{"-h", "-help", "--help"} {
+			args := strings.Fields(topic + " " + flag)
+			code, out, errs := run(args...)
+			if code != 2 || out != "" || !strings.Contains(errs, "Run 'wiki "+help+"' for details.") || strings.Count(errs, "\n") != 2 {
+				t.Errorf("wiki %q = %d, %q, %q", args, code, out, errs)
+			}
+		}
+	}
+}
+
+func TestInvalid(t *testing.T) {
+	t.Setenv("RETRIEVAL_HOST", "")
 	tests := []struct {
 		name string
 		args []string
-		want bool
 	}{
-		{"Help", []string{"help"}, true},
-		{"Short", []string{"-h"}, true},
-		{"Long", []string{"--help"}, true},
-		{"NoArgs", nil, false},
-		{"SingleDash", []string{"-help"}, false},
-		{"NotFirst", []string{"x", "help"}, false},
+		{"NoArgs", nil},
+		{"UnknownCommand", []string{"frob"}},
+		{"UnknownTopic", []string{"help", "frob"}},
+		{"ExtraTopic", []string{"help", "build", "x"}},
+		{"ArticleMissing", []string{"article"}},
+		{"LinksMissing", []string{"links", "--"}},
+		{"SearchMissing", []string{"search"}},
+		{"BuildExtra", []string{"build", "x"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var buf bytes.Buffer
-			if got, want := help(tt.args, &buf), tt.want; got != want {
-				t.Errorf("help(%q) = %t, want %t", tt.args, got, want)
-			}
-			if got, want := buf.String() == usage, tt.want; got != want {
-				t.Errorf("help(%q) wrote %q", tt.args, buf.String())
+			code, out, errs := run(tt.args...)
+			if code != 1 || out != "" || errs == "" {
+				t.Errorf("run(%q) = %d, %q, %q; want 1, empty stdout, stderr", tt.args, code, out, errs)
 			}
 		})
+	}
+}
+
+func TestBuildRemoteRefused(t *testing.T) {
+	t.Setenv("RETRIEVAL_HOST", "http://127.0.0.1:1")
+	code, out, errs := run("build")
+	if code != 1 || out != "" || !strings.Contains(errs, "local-only") {
+		t.Errorf("run(build) = %d, %q, %q", code, out, errs)
+	}
+}
+
+func TestDoubleDashOperand(t *testing.T) {
+	var gotBody []byte
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotBody, _ = io.ReadAll(r.Body)
+	}))
+	defer srv.Close()
+	t.Setenv("RETRIEVAL_HOST", srv.URL)
+	if code, _, errs := run("search", "--", "-h"); code != 0 {
+		t.Fatalf("code = %d, stderr %q", code, errs)
+	}
+	if got, want := string(gotBody), `{"subcommand":"search","query":"-h"}`; got != want {
+		t.Errorf("body = %s, want %s", got, want)
 	}
 }

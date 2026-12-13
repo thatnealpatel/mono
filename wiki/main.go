@@ -16,64 +16,124 @@ import (
 )
 
 func main() {
-	if help(os.Args[1:], os.Stderr) {
-		return
-	}
-	if len(os.Args) < 2 {
-		fmt.Fprint(os.Stderr, usage)
-		os.Exit(2)
-	}
-
-	var err error
-	switch os.Args[1] {
-	case "build":
-		if os.Getenv("RETRIEVAL_HOST") != "" {
-			fmt.Fprintln(os.Stderr, "goof-wiki: build is local-only")
-			os.Exit(1)
-		}
-		err = wikiBuild()
-	case "article", "links", "search":
-		if len(os.Args) < 3 {
-			fmt.Fprint(os.Stderr, usage)
-			os.Exit(2)
-		}
-		query := strings.Join(os.Args[2:], " ")
-		if host := os.Getenv("RETRIEVAL_HOST"); host != "" {
-			err = wikiRemote(host, os.Args[1], query)
-		} else {
-			err = wikiLocal(os.Args[1], query)
-		}
-	default:
-		fmt.Fprint(os.Stderr, usage)
-		os.Exit(2)
-	}
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "goof-wiki: %v\n", err)
-		os.Exit(1)
-	}
+	os.Exit(cli(os.Args[1:], os.Stdout, os.Stderr))
 }
 
-const usage = `usage: wiki <command> [args]
+const synopsis = "usage: wiki <command> [args]\n"
+
+const usage = synopsis + `
+Commands:
 
   build              build article index from bz2
   article <title>    article text as markdown
   links <title>      outgoing links
   search <query>     search titles
-  help               print this usage
+  help [command]     print documentation
+
+Environment:
+
+  WIKI_CACHE_DIR     index and dump directory (default: user cache dir/wiki)
+  WIKI_MAX_RESULTS   maximum search results (default 100)
+  RETRIEVAL_HOST     send queries to this retrieval server; build is local-only
+
+Run 'wiki help <command>' for details.
 `
 
-// help reports whether args ask for usage,
-// printing it to w if they do.
-func help(args []string, w io.Writer) bool {
+var topics = map[string]string{
+	"build": `usage: wiki build
+
+Build the article index from the Wikipedia bz2 dumps in $WIKI_CACHE_DIR.
+Takes no arguments. Local only: fails if RETRIEVAL_HOST is set.
+`,
+	"article": `usage: wiki article [--] <title>...
+
+Print the article text for title as markdown. Multiple words are joined
+with spaces. Use -- for a literal -h, -help, or --help.
+Queries go to $RETRIEVAL_HOST if set, else the local index.
+`,
+	"links": `usage: wiki links [--] <title>...
+
+Print the outgoing links of the article for title as JSON.
+Multiple words are joined with spaces. Use -- for a literal -h, -help, or --help.
+Queries go to $RETRIEVAL_HOST if set, else the local index.
+`,
+	"search": `usage: wiki search [--] <query>...
+
+Search article titles and print matches as JSON. Multiple words are
+joined with spaces. Use -- for a literal -h, -help, or --help.
+Queries go to $RETRIEVAL_HOST if set, else the local index.
+`,
+}
+
+func isHelpFlag(s string) bool {
+	return s == "-h" || s == "-help" || s == "--help"
+}
+
+// cli runs wiki with args (excluding the program name)
+// and returns the exit status.
+func cli(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		return false
+		fmt.Fprint(stderr, synopsis+"Run 'wiki help' for details.\n")
+		return 1
 	}
-	switch args[0] {
-	case "help", "-h", "--help":
-		fmt.Fprint(w, usage)
-		return true
+	cmd, rest := args[0], args[1:]
+	if isHelpFlag(cmd) {
+		fmt.Fprint(stderr, synopsis+"Run 'wiki help' for details.\n")
+		return 2
 	}
-	return false
+	if cmd == "help" {
+		switch {
+		case len(rest) == 0:
+			fmt.Fprint(stdout, usage)
+		case len(rest) == 1 && topics[rest[0]] != "":
+			fmt.Fprint(stdout, topics[rest[0]])
+		default:
+			fmt.Fprintf(stderr, "wiki: unknown help topic %q\nRun 'wiki help' for details.\n", strings.Join(rest, " "))
+			return 1
+		}
+		return 0
+	}
+	if _, ok := topics[cmd]; !ok {
+		fmt.Fprintf(stderr, "wiki: unknown command %q\nRun 'wiki help' for details.\n", cmd)
+		return 1
+	}
+	if len(rest) > 0 && isHelpFlag(rest[0]) {
+		line, _, _ := strings.Cut(topics[cmd], "\n")
+		fmt.Fprintf(stderr, "%s\nRun 'wiki help %s' for details.\n", line, cmd)
+		return 2
+	}
+	if len(rest) > 0 && rest[0] == "--" {
+		rest = rest[1:]
+	}
+
+	var err error
+	if cmd == "build" {
+		if len(rest) > 0 {
+			fmt.Fprintf(stderr, "wiki: build takes no arguments\nRun 'wiki help build' for details.\n")
+			return 1
+		}
+		if os.Getenv("RETRIEVAL_HOST") != "" {
+			fmt.Fprintln(stderr, "goof-wiki: build is local-only")
+			return 1
+		}
+		err = wikiBuild()
+	} else {
+		if len(rest) == 0 {
+			fmt.Fprintf(stderr, "wiki: %s: missing argument\nRun 'wiki help %s' for details.\n", cmd, cmd)
+			return 1
+		}
+		query := strings.Join(rest, " ")
+		if host := os.Getenv("RETRIEVAL_HOST"); host != "" {
+			err = wikiRemote(host, cmd, query)
+		} else {
+			err = wikiLocal(cmd, query)
+		}
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "goof-wiki: %v\n", err)
+		return 1
+	}
+	return 0
 }
 
 func wikiCacheDir() string {
