@@ -10,7 +10,6 @@ package main
 import (
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"os"
 	"regexp"
@@ -18,40 +17,62 @@ import (
 )
 
 func main() {
-	log.SetFlags(0)
-	if help(os.Args[1:], os.Stderr) {
-		return
-	}
-	var location string
-	if len(os.Args) > 1 {
-		location = os.Args[1]
-	}
-	body, err := fetch(location)
-	if err != nil {
-		log.Fatalf("wttr: %v", err)
-	}
-	fmt.Print(string(lightMode(body)))
+	os.Exit(cli(os.Args[1:], os.Stdout, os.Stderr, fetch))
 }
 
-const usage = `usage: wttr [<location>]
+const (
+	brief = `usage: wttr [--] [<location>]
+`
+	hint = "Run 'wttr help' for details.\n"
+)
+
+const doc = `usage: wttr [--] [<location>]
        wttr help
 
 Prints the https://wttr.in forecast for location,
-recolored for a light terminal.
+recolored for a light terminal. With no location,
+wttr.in guesses one from your IP address.
+
+Arguments:
+  <location>  place name, airport code, or other
+              wttr.in location (at most one)
+
+Use -- to pass help, -h, -help, or --help as the location.
 `
 
-// help reports whether args ask for usage,
-// printing it to w if they do.
-func help(args []string, w io.Writer) bool {
-	if len(args) == 0 {
-		return false
+// cli runs wttr with args and returns the exit status.
+func cli(args []string, stdout, stderr io.Writer, fetch func(string) ([]byte, error)) int {
+	if len(args) > 0 {
+		switch args[0] {
+		case "-h", "-help", "--help":
+			fmt.Fprint(stderr, brief+hint)
+			return 2
+		case "help":
+			if len(args) > 1 {
+				fmt.Fprintf(stderr, "wttr: unknown help topic %q\n%s", args[1], hint)
+				return 1
+			}
+			fmt.Fprint(stdout, doc)
+			return 0
+		case "--":
+			args = args[1:]
+		}
 	}
-	switch args[0] {
-	case "help", "-h", "--help":
-		fmt.Fprint(w, usage)
-		return true
+	if len(args) > 1 {
+		fmt.Fprintf(stderr, "wttr: too many arguments\n%s%s", brief, hint)
+		return 1
 	}
-	return false
+	var location string
+	if len(args) == 1 {
+		location = args[0]
+	}
+	body, err := fetch(location)
+	if err != nil {
+		fmt.Fprintf(stderr, "wttr: %v\n", err)
+		return 1
+	}
+	stdout.Write(lightMode(body))
+	return 0
 }
 
 func fetch(location string) ([]byte, error) {
