@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 
 	"patel.codes/retrieval"
@@ -134,27 +135,41 @@ func TestRemoteModeError(t *testing.T) {
 	}
 }
 
-func TestHelp(t *testing.T) {
+func TestCLI(t *testing.T) {
 	tests := []struct {
-		name string
-		args []string
-		want bool
+		name      string
+		args      []string
+		code      int
+		stdout    string
+		stderrHas string
 	}{
-		{"Help", []string{"help"}, true},
-		{"Short", []string{"-h"}, true},
-		{"Long", []string{"--help"}, true},
-		{"NoArgs", nil, false},
-		{"SingleDash", []string{"-help"}, false},
-		{"NotFirst", []string{"x", "help"}, false},
+		{"Help", []string{"help"}, 0, helpText, ""},
+		{"HelpTopic", []string{"help", "show"}, 0, commands["show"], ""},
+		{"HelpUnknownTopic", []string{"help", "nope"}, 1, "", "unknown help topic"},
+		{"HelpExcess", []string{"help", "show", "match"}, 1, "", "unknown help topic"},
+		{"TopFlag", []string{"-help"}, 2, "", "Run 'oeis help' for details."},
+		{"TopFlagLong", []string{"--help"}, 2, "", "usage: oeis"},
+		{"CommandFlag", []string{"search", "-h"}, 2, "", "Run 'oeis help search' for details."},
+		{"NoArgs", nil, 1, "", "missing command"},
+		{"Unknown", []string{"bogus"}, 1, "", "unknown command"},
+		{"MissingOperand", []string{"show"}, 1, "", "missing operand"},
+		{"MissingAfterDashes", []string{"match", "--"}, 1, "", "missing operand"},
+		{"ExcessShow", []string{"show", "A000001", "A000002"}, 1, "", "one sequence ID"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var buf bytes.Buffer
-			if got, want := help(tt.args, &buf), tt.want; got != want {
-				t.Errorf("help(%q) = %t, want %t", tt.args, got, want)
+			var stdout, stderr bytes.Buffer
+			if got, want := cli(tt.args, &stdout, &stderr), tt.code; got != want {
+				t.Errorf("cli(%q) = %d, want %d", tt.args, got, want)
 			}
-			if got, want := buf.String() == usage, tt.want; got != want {
-				t.Errorf("help(%q) wrote %q", tt.args, buf.String())
+			if got, want := stdout.String(), tt.stdout; got != want {
+				t.Errorf("stdout = %q, want %q", got, want)
+			}
+			if tt.stderrHas == "" && stderr.Len() != 0 {
+				t.Errorf("stderr = %q, want empty", stderr.String())
+			}
+			if !strings.Contains(stderr.String(), tt.stderrHas) {
+				t.Errorf("stderr = %q, want substring %q", stderr.String(), tt.stderrHas)
 			}
 		})
 	}

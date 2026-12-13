@@ -31,65 +31,103 @@ var (
 )
 
 func main() {
-	if help(os.Args[1:], os.Stderr) {
-		return
-	}
-	if len(os.Args) < 2 {
-		fmt.Fprint(os.Stderr, usage)
-		os.Exit(2)
-	}
-
-	var err error
-	switch os.Args[1] {
-	case "show":
-		if len(os.Args) < 3 {
-			fmt.Fprint(os.Stderr, usage)
-			os.Exit(2)
-		}
-		err = run("show", os.Args[2])
-	case "search":
-		if len(os.Args) < 3 {
-			fmt.Fprint(os.Stderr, usage)
-			os.Exit(2)
-		}
-		err = run("search", strings.Join(os.Args[2:], " "))
-	case "match":
-		if len(os.Args) < 3 {
-			fmt.Fprint(os.Stderr, usage)
-			os.Exit(2)
-		}
-		err = run("match", strings.Join(os.Args[2:], " "))
-	default:
-		fmt.Fprint(os.Stderr, usage)
-		os.Exit(2)
-	}
-
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "goof-oeis: %v\n", err)
-		os.Exit(1)
-	}
+	os.Exit(cli(os.Args[1:], os.Stdout, os.Stderr))
 }
 
 const usage = `usage: oeis <command> [args]
+Run 'oeis help' for details.
+`
 
+const helpText = `usage: oeis <command> [args]
+
+Client for the OEIS database. Set RETRIEVAL_HOST to query a
+retrieval host; otherwise a local clone of oeisdata is used.
+
+Commands:
   show <AXXXXXX>     sequence entry as JSON
   search <query>     search sequence names
   match <1,2,3,...>  find sequences containing terms
-  help               print this usage
+  help [command]     print documentation
+
+Run 'oeis help <command>' for details.
 `
 
-// help reports whether args ask for usage,
-// printing it to w if they do.
-func help(args []string, w io.Writer) bool {
+var commands = map[string]string{
+	"show": `usage: oeis show <AXXXXXX>
+
+Print the sequence entry with the given A-number as JSON.
+`,
+	"search": `usage: oeis search [--] <query>...
+
+Search sequence names. Operands are joined with spaces.
+Use -- for a literal -h, -help, or --help.
+Prints JSON on stdout; the result count goes to stderr in
+local mode.
+`,
+	"match": `usage: oeis match [--] <1,2,3,...>
+
+Find sequences containing the given terms. Operands are joined
+with spaces. Negative terms need no special quoting.
+Prints a JSON array on stdout; the result count goes to stderr
+in local mode.
+`,
+}
+
+func isHelpFlag(s string) bool {
+	return s == "-h" || s == "-help" || s == "--help"
+}
+
+// cli parses args, handling help and validation before
+// any I/O, and returns the exit status.
+func cli(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		return false
+		fmt.Fprint(stderr, "oeis: missing command\n"+usage)
+		return 1
 	}
-	switch args[0] {
-	case "help", "-h", "--help":
-		fmt.Fprint(w, usage)
-		return true
+	if isHelpFlag(args[0]) {
+		fmt.Fprint(stderr, usage)
+		return 2
 	}
-	return false
+	name, rest := args[0], args[1:]
+	if name == "help" {
+		if len(rest) == 0 {
+			fmt.Fprint(stdout, helpText)
+			return 0
+		}
+		if len(rest) == 1 && commands[rest[0]] != "" {
+			fmt.Fprint(stdout, commands[rest[0]])
+			return 0
+		}
+		fmt.Fprintf(stderr, "oeis: unknown help topic %q\nRun 'oeis help' for details.\n", strings.Join(rest, " "))
+		return 1
+	}
+	c, ok := commands[name]
+	if !ok {
+		fmt.Fprintf(stderr, "oeis: unknown command %q\n%s", name, usage)
+		return 1
+	}
+	synopsis, _, _ := strings.Cut(c, "\n")
+	if len(rest) > 0 && isHelpFlag(rest[0]) {
+		fmt.Fprintf(stderr, "%s\nRun 'oeis help %s' for details.\n", synopsis, name)
+		return 2
+	}
+	if len(rest) > 0 && rest[0] == "--" {
+		rest = rest[1:]
+	}
+	if len(rest) == 0 {
+		fmt.Fprintf(stderr, "oeis %s: missing operand\n%s\n", name, synopsis)
+		return 1
+	}
+	if name == "show" && len(rest) != 1 {
+		fmt.Fprintf(stderr, "oeis show: want one sequence ID of the form A123456\n%s\n", synopsis)
+		return 1
+	}
+	query := strings.Join(rest, " ")
+	if err := run(name, query); err != nil {
+		fmt.Fprintf(stderr, "goof-oeis: %v\n", err)
+		return 1
+	}
+	return 0
 }
 
 func run(subcommand, query string) error {
