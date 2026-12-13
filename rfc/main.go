@@ -7,7 +7,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	neturl "net/url"
 	"os"
@@ -21,69 +20,87 @@ import (
 var httpClient = &http.Client{Timeout: 30 * time.Second}
 
 func main() {
-	log.SetFlags(0)
+	os.Exit(cli(os.Args[1:], os.Stdout, os.Stderr))
+}
 
-	if help(os.Args[1:], os.Stderr) {
-		return
+const brief = `usage: rfc [--] [<number>]
+Run 'rfc help' for details.
+`
+
+const usage = `usage: rfc [--] [<number>]
+       rfc help
+
+Read and cache RFC documents.
+
+  (no args)     list downloaded RFCs
+  <number>      print RFC text, downloading it if needed
+                ("rfc<number>" is also accepted)
+  help          print this help
+
+Documents are cached in $RFC_CACHE_DIR, or in the
+user cache directory under "rfc" if it is unset.
+`
+
+func cli(args []string, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "help" {
+		if len(args) > 1 {
+			fmt.Fprintf(stderr, "rfc: unknown help topic %q\nRun 'rfc help' for details.\n", strings.Join(args[1:], " "))
+			return 1
+		}
+		fmt.Fprint(stdout, usage)
+		return 0
+	}
+
+	fs := flag.NewFlagSet("rfc", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			fmt.Fprint(stderr, brief)
+			return 2
+		}
+		fmt.Fprintf(stderr, "rfc: %v\n%s", err, brief)
+		return 1
+	}
+
+	var num string
+	switch fs.NArg() {
+	case 0:
+	case 1:
+		arg := fs.Arg(0)
+		num = strings.TrimPrefix(strings.ToLower(arg), "rfc")
+		if n, err := strconv.Atoi(num); err != nil || n < 0 {
+			fmt.Fprintf(stderr, "rfc: invalid RFC number: %s\n", arg)
+			return 1
+		}
+	default:
+		fmt.Fprintf(stderr, "rfc: too many arguments\n%s", brief)
+		return 1
 	}
 
 	dir := os.Getenv("RFC_CACHE_DIR")
 	if dir == "" {
 		base, err := os.UserCacheDir()
 		if err != nil {
-			log.Fatal(err)
+			fmt.Fprintf(stderr, "rfc: %v\n", err)
+			return 1
 		}
 		dir = filepath.Join(base, "rfc")
 	}
 
-	fs := flag.NewFlagSet("rfc", flag.ExitOnError)
-	fs.Usage = func() { fmt.Fprint(os.Stderr, usage) }
-	if err := fs.Parse(os.Args[1:]); err != nil {
-		log.Fatal(err)
+	var err error
+	if fs.NArg() == 0 {
+		err = rfcList(stdout, dir)
+	} else {
+		err = rfcShow(stdout, dir, num)
 	}
-
-	switch fs.NArg() {
-	case 0:
-		if err := rfcList(dir); err != nil {
-			log.Fatal(err)
-		}
-	case 1:
-		arg := fs.Arg(0)
-		num := strings.TrimPrefix(strings.ToLower(arg), "rfc")
-		if _, err := strconv.Atoi(num); err != nil {
-			log.Fatalf("invalid RFC number: %s", arg)
-		}
-		if err := rfcShow(dir, num); err != nil {
-			log.Fatal(err)
-		}
-	default:
-		fs.Usage()
-		os.Exit(2)
+	if err != nil {
+		fmt.Fprintf(stderr, "rfc: %v\n", err)
+		return 1
 	}
+	return 0
 }
 
-const usage = `usage: rfc [<number>]
-       rfc help
-
-  (no args)     list downloaded RFCs
-  <number>      print RFC text (downloads if needed)
-`
-
-// help reports whether args ask for usage,
-// printing it to w if they do.
-func help(args []string, w io.Writer) bool {
-	if len(args) == 0 {
-		return false
-	}
-	switch args[0] {
-	case "help", "-h", "--help":
-		fmt.Fprint(w, usage)
-		return true
-	}
-	return false
-}
-
-func rfcList(dir string) error {
+func rfcList(w io.Writer, dir string) error {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return fmt.Errorf("no rfcs directory: %w", err)
@@ -99,23 +116,23 @@ func rfcList(dir string) error {
 		}
 	}
 	slices.Sort(nums)
-	fmt.Printf("%d RFCs available:\n", len(nums))
+	fmt.Fprintf(w, "%d RFCs available:\n", len(nums))
 	for i, n := range nums {
 		if i > 0 {
-			fmt.Print("  ")
+			fmt.Fprint(w, "  ")
 		}
-		fmt.Printf("%d", n)
+		fmt.Fprintf(w, "%d", n)
 		if (i+1)%10 == 0 {
-			fmt.Println()
+			fmt.Fprintln(w)
 		}
 	}
 	if len(nums)%10 != 0 {
-		fmt.Println()
+		fmt.Fprintln(w)
 	}
 	return nil
 }
 
-func rfcShow(dir, num string) error {
+func rfcShow(w io.Writer, dir, num string) error {
 	if err := rfcEnsure(dir, num); err != nil {
 		return err
 	}
@@ -124,7 +141,7 @@ func rfcShow(dir, num string) error {
 		return err
 	}
 	defer f.Close()
-	_, err = io.Copy(os.Stdout, f)
+	_, err = io.Copy(w, f)
 	return err
 }
 
