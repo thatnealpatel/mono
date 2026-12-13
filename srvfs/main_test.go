@@ -2,31 +2,36 @@ package main
 
 import (
 	"bytes"
+	"strings"
 	"testing"
 )
 
-func TestHelp(t *testing.T) {
-	tests := []struct {
-		name string
-		args []string
-		want bool
+func run(args ...string) (code int, stdout, stderr string) {
+	var out, errb bytes.Buffer
+	code = cli(args, &out, &errb)
+	return code, out.String(), errb.String()
+}
+
+func TestCLI(t *testing.T) {
+	t.Chdir(t.TempDir())
+	for _, tt := range []struct {
+		args   []string
+		status int
+		want   string
 	}{
-		{"Help", []string{"help"}, true},
-		{"Short", []string{"-h"}, true},
-		{"Long", []string{"--help"}, true},
-		{"NoArgs", nil, false},
-		{"SingleDash", []string{"-help"}, false},
-		{"NotFirst", []string{"x", "help"}, false},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			var buf bytes.Buffer
-			if got, want := help(tt.args, &buf), tt.want; got != want {
-				t.Errorf("help(%q) = %t, want %t", tt.args, got, want)
-			}
-			if got, want := buf.String() == usage, tt.want; got != want {
-				t.Errorf("help(%q) wrote %q", tt.args, buf.String())
-			}
-		})
+		{[]string{"help"}, 0, "0.0.0.0:11111"},
+		{[]string{"-h"}, 2, "Run 'srvfs help'"},
+		{[]string{"-help"}, 2, "Run 'srvfs help'"},
+		{[]string{"--help"}, 2, "Run 'srvfs help'"},
+		{nil, 1, "usage: srvfs"},
+		{[]string{"a", "b"}, 1, "usage: srvfs"},
+		{[]string{"help", "bogus"}, 1, "unknown help topic"},
+		{[]string{"-x"}, 1, "not a directory"},
+		{[]string{"--", "-h"}, 1, "not a directory"},
+	} {
+		code, out, errs := run(tt.args...)
+		if code != tt.status || (code == 0 && errs != "") || (code != 0 && out != "") || !strings.Contains(out+errs, tt.want) {
+			t.Errorf("srvfs %q = %d, %q, %q; want status %d and %q", tt.args, code, out, errs, tt.status, tt.want)
+		}
 	}
 }
