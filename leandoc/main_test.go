@@ -10,18 +10,31 @@ import (
 )
 
 func TestCLIHelp(t *testing.T) {
-	for _, args := range [][]string{{"help"}, {"-h"}, {"--help"}, {"view", "-h"}} {
-		t.Run(strings.Join(args, " "), func(t *testing.T) {
+	tests := []struct {
+		args []string
+		want string
+	}{
+		{[]string{"help"}, "# Security"},
+		{[]string{"-C", "missing", "help"}, "# Security"},
+		{[]string{"help", "query"}, "# Searching"},
+		{[]string{"help", "decl"}, "# Reading a declaration"},
+		{[]string{"help", "refs"}, "# Following references"},
+		{[]string{"help", "view"}, "# Drawing a proof"},
+		{[]string{"help", "view"}, "# Security"},
+	}
+	for _, tt := range tests {
+		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
 			t.Chdir(t.TempDir())
 
 			var stdout, stderr bytes.Buffer
-			if got, want := cli(t.Context(), args, &stdout, &stderr), 0; got != want {
+			if got, want := cli(t.Context(), tt.args, &stdout, &stderr), 0; got != want {
 				t.Errorf("status = %d, want %d", got, want)
 			}
-			for _, want := range []string{"Leandoc answers", "# Searching", "# Security"} {
-				if !strings.Contains(stdout.String(), want) {
-					t.Errorf("stdout = %q, want %q in it", stdout.String(), want)
-				}
+			if !strings.Contains(stdout.String(), tt.want) {
+				t.Errorf("stdout = %q, want %q in it", stdout.String(), tt.want)
+			}
+			if tt.args[len(tt.args)-1] != "help" && strings.Contains(stdout.String(), "# Reference: indexing") {
+				t.Errorf("stdout has the whole documentation, want the topic alone")
 			}
 			if stderr.Len() != 0 {
 				t.Errorf("stderr = %q, want empty", stderr.String())
@@ -30,37 +43,114 @@ func TestCLIHelp(t *testing.T) {
 	}
 }
 
-func TestCLIUsage(t *testing.T) {
+func TestCLIHelpInvalid(t *testing.T) {
+	for _, args := range [][]string{
+		{"help", "nothing"},
+		{"help", "query", "decl"},
+		{"help", "refs", "of"},
+		{"help", "decl", "to"},
+		{"help", "-h"},
+	} {
+		t.Run(strings.Join(args, " "), func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if got, want := cli(t.Context(), args, &stdout, &stderr), 1; got != want {
+				t.Errorf("status = %d, want %d", got, want)
+			}
+			if got, want := stderr.String(), "leandoc: unknown help topic"; !strings.Contains(got, want) {
+				t.Errorf("stderr = %q, want %q in it", got, want)
+			}
+			if stdout.Len() != 0 {
+				t.Errorf("stdout = %q, want empty", stdout.String())
+			}
+		})
+	}
+}
+
+// A help flag answers with the usage
+// alone, and does not wait for the
+// project or its index.
+func TestCLIHelpFlag(t *testing.T) {
 	tests := []struct {
-		name string
 		args []string
-		msg  string
+		want string
 	}{
-		{"NoArgs", nil, ""},
-		{"NoCommand", []string{"Nat.add_comm"}, ""},
-		{"QueryNoWords", []string{"query"}, ""},
-		{"QueryFlagFirst", []string{"query", "-v", "boundary", "jet"}, "unknown flag -v"},
-		{"QueryFlagLast", []string{"query", "boundary", "jet", "-v"}, "unknown flag -v"},
-		{"QueryOnlyDashes", []string{"query", "--"}, ""},
-		{"QueryOnlyProject", []string{"query", "-project"}, ""},
-		{"DeclNoSymbol", []string{"decl"}, ""},
-		{"RefsNoDirection", []string{"refs", "Nat.add_comm"}, ""},
-		{"RefsBadDirection", []string{"refs", "of", "Nat.add_comm"}, ""},
-		{"DirOnly", []string{"-C"}, ""},
-		{"DirNoQuery", []string{"-C", "."}, ""},
-		{"ViewArgument", []string{"view", "Nat.add_comm"}, `unexpected argument "Nat.add_comm"`},
-		{"ViewUnknownFlag", []string{"view", "-json"}, "flag provided but not defined: -json"},
+		{[]string{"-h"}, "Run 'leandoc help' for details.\n"},
+		{[]string{"-help"}, "Run 'leandoc help' for details.\n"},
+		{[]string{"--help"}, "Run 'leandoc help' for details.\n"},
+		{[]string{"-C", "missing", "-h"}, "Run 'leandoc help' for details.\n"},
+		{[]string{"query", "-h"}, "usage: leandoc [-C DIR] query [-project] QUERY...\nRun 'leandoc help query' for details.\n"},
+		{[]string{"query", "sum", "--help"}, "Run 'leandoc help query' for details.\n"},
+		{[]string{"decl", "-help"}, "usage: leandoc [-C DIR] decl SYMBOL\nRun 'leandoc help decl' for details.\n"},
+		{[]string{"refs", "-h"}, "Run 'leandoc help refs' for details.\n"},
+		{[]string{"refs", "to", "-h"}, "Run 'leandoc help refs' for details.\n"},
+		{[]string{"view", "-h"}, "usage: leandoc [-C DIR] view [-addr ADDRESS] [-port PORT]\nRun 'leandoc help view' for details.\n"},
+		{[]string{"view", "-port", "0", "--help"}, "Run 'leandoc help view' for details.\n"},
 	}
 	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+		t.Run(strings.Join(tt.args, " "), func(t *testing.T) {
 			t.Chdir(t.TempDir())
 
 			var stdout, stderr bytes.Buffer
 			if got, want := cli(t.Context(), tt.args, &stdout, &stderr), 2; got != want {
 				t.Errorf("status = %d, want %d", got, want)
 			}
+			if got := stderr.String(); !strings.HasPrefix(got, "usage: leandoc ") || !strings.HasSuffix(got, tt.want) {
+				t.Errorf("stderr = %q, want usage ending in %q", got, tt.want)
+			}
+			if stdout.Len() != 0 {
+				t.Errorf("stdout = %q, want empty", stdout.String())
+			}
+		})
+	}
+}
+
+// After "--" a word of a query is not a flag.
+func TestCLIQueryDashesWord(t *testing.T) {
+	t.Chdir(t.TempDir())
+
+	var stdout, stderr bytes.Buffer
+	if got, want := cli(t.Context(), []string{"query", "--", "-h"}, &stdout, &stderr), 1; got != want {
+		t.Errorf("status = %d, want %d", got, want)
+	}
+	if got, want := stderr.String(), "leandoc: no lean-toolchain"; !strings.HasPrefix(got, want) {
+		t.Errorf("stderr = %q, want prefix %q", got, want)
+	}
+}
+
+func TestCLIInvalid(t *testing.T) {
+	tests := []struct {
+		name string
+		args []string
+		msg  string
+	}{
+		{"NoArgs", nil, "leandoc: no command"},
+		{"NoCommand", []string{"Nat.add_comm"}, `unknown command "Nat.add_comm"`},
+		{"QueryNoWords", []string{"query"}, "leandoc query: no query"},
+		{"QueryFlagFirst", []string{"query", "-v", "boundary", "jet"}, "unknown flag -v"},
+		{"QueryFlagLast", []string{"query", "boundary", "jet", "-v"}, "unknown flag -v"},
+		{"QueryOnlyDashes", []string{"query", "--"}, "leandoc query: no query"},
+		{"QueryOnlyProject", []string{"query", "-project"}, "leandoc query: no query"},
+		{"DeclNoSymbol", []string{"decl"}, "leandoc decl: "},
+		{"DeclTwoSymbols", []string{"decl", "A", "B"}, "leandoc decl: "},
+		{"RefsNoDirection", []string{"refs", "Nat.add_comm"}, "leandoc refs: "},
+		{"RefsBadDirection", []string{"refs", "of", "Nat.add_comm"}, "leandoc refs: "},
+		{"RefsNoSymbol", []string{"refs", "to"}, "leandoc refs: "},
+		{"DirOnly", []string{"-C"}, "leandoc: -C needs a directory"},
+		{"DirNoCommand", []string{"-C", "."}, "leandoc: no command"},
+		{"ViewArgument", []string{"view", "Nat.add_comm"}, `unexpected argument "Nat.add_comm"`},
+		{"ViewUnknownFlag", []string{"view", "-json"}, "flag provided but not defined: -json"},
+		{"ViewBadPort", []string{"view", "-port", "x"}, "invalid value"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+
+			var stdout, stderr bytes.Buffer
+			if got, want := cli(t.Context(), tt.args, &stdout, &stderr), 1; got != want {
+				t.Errorf("status = %d, want %d", got, want)
+			}
 			got := stderr.String()
-			for _, want := range []string{tt.msg, "usage:\n\tleandoc [-C DIR] query [-project] QUERY...\n", "\tleandoc help\nRun 'leandoc help'"} {
+			for _, want := range []string{tt.msg, "usage: leandoc ", "Run 'leandoc help"} {
 				if !strings.Contains(got, want) {
 					t.Errorf("stderr = %q, want %q in it", got, want)
 				}

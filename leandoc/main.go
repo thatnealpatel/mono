@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"slices"
 	"strings"
 	"syscall"
 )
@@ -19,52 +20,72 @@ func main() {
 }
 
 func cli(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	if len(args) > 0 && args[0] == "-C" {
+	var dir string
+	changeDir := len(args) > 0 && args[0] == "-C"
+	if changeDir {
 		if len(args) == 1 {
-			usage(stderr)
-			return 2
+			return invalid(stderr, "", "-C needs a directory")
 		}
-		if err := os.Chdir(args[1]); err != nil {
-			fmt.Fprintf(stderr, "leandoc: %v\n", err)
-			return 1
-		}
-		args = args[2:]
+		dir, args = args[1], args[2:]
 	}
 	if len(args) == 0 {
-		usage(stderr)
+		return invalid(stderr, "", "no command")
+	}
+	command := args[0]
+	if isHelpFlag(command) {
+		usage(stderr, "")
 		return 2
 	}
+	if _, ok := topics[command]; ok && command != "view" {
+		for _, a := range args[1:] {
+			if a == "--" {
+				break
+			}
+			if isHelpFlag(a) {
+				usage(stderr, command)
+				return 2
+			}
+		}
+	}
 	var answer func(cat *catalog) error
-	switch args[0] {
-	case "help", "-h", "--help":
-		help(stdout)
-		return 0
+	switch command {
+	case "help":
+		return helpCommand(args[1:], stdout, stderr)
 	case "view":
-		return view(ctx, args[1:], stdout, stderr)
+		addr, port, status := viewFlags(args[1:], stderr)
+		if status != 0 {
+			return status
+		}
+		answer = func(cat *catalog) error { return view(ctx, cat, addr, port, stderr) }
 	case "query":
 		words, project, err := queryWords(args[1:])
 		if err != nil {
-			fmt.Fprintf(stderr, "leandoc query: %v\n", err)
-			usage(stderr)
-			return 2
+			return invalid(stderr, command, err.Error())
 		}
-		if len(words) > 0 {
-			answer = func(cat *catalog) error {
-				return writeQuery(stdout, cat, strings.Join(words, " "), project)
-			}
+		if len(words) == 0 {
+			return invalid(stderr, command, "no query")
+		}
+		answer = func(cat *catalog) error {
+			return writeQuery(stdout, cat, strings.Join(words, " "), project)
 		}
 	case "decl":
-		if len(args) == 2 {
-			answer = func(cat *catalog) error { return writeDecl(stdout, cat, args[1]) }
+		if len(args) != 2 {
+			return invalid(stderr, command, "want one SYMBOL")
 		}
+		answer = func(cat *catalog) error { return writeDecl(stdout, cat, args[1]) }
 	case "refs":
-		if len(args) == 3 && (args[1] == "to" || args[1] == "from") {
-			answer = func(cat *catalog) error { return writeRefs(stdout, cat, args[1], args[2]) }
+		if len(args) != 3 || (args[1] != "to" && args[1] != "from") {
+			return invalid(stderr, command, "want to|from SYMBOL")
 		}
+		answer = func(cat *catalog) error { return writeRefs(stdout, cat, args[1], args[2]) }
+	default:
+		return invalid(stderr, "", fmt.Sprintf("unknown command %q", command))
 	}
-	if answer == nil {
-		usage(stderr)
-		return 2
+	if changeDir {
+		if err := os.Chdir(dir); err != nil {
+			fmt.Fprintf(stderr, "leandoc: %v\n", err)
+			return 1
+		}
 	}
 
 	root, err := projectRoot()
@@ -89,34 +110,85 @@ func cli(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 //go:embed doc.go
 var doc string
 
-// help writes the documentation, the comment that opens doc.go. It
-// was asked for, so it goes to stdout.
-func help(w io.Writer) {
+func isHelpFlag(a string) bool {
+	return a == "-h" || a == "-help" || a == "--help"
+}
+
+// Each topic selects sections of doc.go by heading.
+var topics = map[string][]string{
+	"query": {"Searching"},
+	"decl":  {"Reading a declaration"},
+	"refs":  {"Following references"},
+	"view":  {"Drawing a proof", "Reference: routes of view", "Security"},
+}
+
+// documentation strips the comment
+// markers from the opening comment of
+// doc.go.
+func documentation() string {
+	var b strings.Builder
 	for line := range strings.Lines(doc) {
 		text, ok := strings.CutPrefix(line, "//")
 		if !ok {
-			return
-		}
-		fmt.Fprint(w, strings.TrimPrefix(text, " "))
-	}
-}
-
-// usage writes the command lines, the first indented block of the
-// documentation. It answers a command line leandoc cannot read.
-func usage(w io.Writer) {
-	fmt.Fprintln(w, "usage:")
-	found := false
-	for line := range strings.Lines(doc) {
-		text, ok := strings.CutPrefix(line, "//\t")
-		if !ok && found {
 			break
 		}
-		if ok {
-			found = true
-			fmt.Fprint(w, "\t", text)
+		b.WriteString(strings.TrimPrefix(text, " "))
+	}
+	return b.String()
+}
+
+func helpCommand(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprint(stdout, documentation())
+		return 0
+	}
+	headings, ok := topics[args[0]]
+	if len(args) != 1 || !ok {
+		fmt.Fprintf(stderr, "leandoc: unknown help topic %q\nRun 'leandoc help' for details.\n", strings.Join(args, " "))
+		return 1
+	}
+	fmt.Fprintf(stdout, "%s\n\n", synopsis(args[0]))
+	var show bool
+	for line := range strings.Lines(documentation()) {
+		if heading, ok := strings.CutPrefix(line, "# "); ok {
+			show = slices.Contains(headings, strings.TrimSpace(heading))
+		}
+		if show {
+			fmt.Fprint(stdout, line)
 		}
 	}
-	fmt.Fprintln(w, "Run 'leandoc help' for the documentation.")
+	return 0
+}
+
+// The first indented block of doc.go
+// lists the command lines.
+func synopsis(command string) string {
+	var lines []string
+	for line := range strings.Lines(doc) {
+		text, ok := strings.CutPrefix(line, "//\t")
+		if !ok {
+			if len(lines) > 0 {
+				break
+			}
+			continue
+		}
+		if command == "" || strings.Contains(text, "] "+command+" ") {
+			lines = append(lines, strings.TrimSpace(text))
+		}
+	}
+	return strings.Join(lines, "\n       ")
+}
+
+func usage(w io.Writer, command string) {
+	fmt.Fprintln(w, "usage:", synopsis(command))
+	fmt.Fprintf(w, "Run '%s' for details.\n", strings.TrimSpace("leandoc help "+command))
+}
+
+// invalid reports a command line that cannot be answered.
+func invalid(w io.Writer, command, msg string) int {
+	fmt.Fprintf(w, "%s: %s\n", strings.TrimSpace("leandoc "+command), msg)
+	usage(w, command)
+	return 1
 }
 
 // queryWords returns the words of a query and whether it is of the

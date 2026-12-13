@@ -33,7 +33,7 @@ var (
 
 const searchLimit = 30
 
-func view(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+func viewFlags(args []string, stderr io.Writer) (string, int, int) {
 	flags := flag.NewFlagSet("leandoc view", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	flags.Usage = func() {}
@@ -41,36 +41,27 @@ func view(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	port := flags.Int("port", 8000, "")
 	switch err := flags.Parse(args); {
 	case errors.Is(err, flag.ErrHelp):
-		help(stdout)
-		return 0
+		usage(stderr, "view")
+		return "", 0, 2
 	case err != nil:
-		usage(stderr)
-		return 2
+		usage(stderr, "view")
+		return "", 0, 1
 	}
 	if flags.NArg() > 0 {
 		fmt.Fprintf(stderr, "leandoc view: unexpected argument %q\n", flags.Arg(0))
-		usage(stderr)
-		return 2
+		usage(stderr, "view")
+		return "", 0, 1
 	}
 
-	root, err := projectRoot()
-	if err != nil {
-		fmt.Fprintf(stderr, "leandoc: %v\n", err)
-		return 1
-	}
-	cat, err := openCatalog(ctx, root, stderr)
-	if err != nil {
-		fmt.Fprintf(stderr, "leandoc: index: %v\n", err)
-		return 1
-	}
-	defer cat.Close()
+	return *addr, *port, 0
+}
 
-	ln, err := net.Listen("tcp", net.JoinHostPort(*addr, strconv.Itoa(*port)))
+func view(ctx context.Context, cat *catalog, addr string, port int, stderr io.Writer) error {
+	ln, err := net.Listen("tcp", net.JoinHostPort(addr, strconv.Itoa(port)))
 	if err != nil {
-		fmt.Fprintf(stderr, "leandoc: %v\n", err)
-		return 1
+		return err
 	}
-	fmt.Fprintf(stderr, "leandoc: serving %s at http://%s/\n", root, ln.Addr())
+	fmt.Fprintf(stderr, "leandoc: serving %s at http://%s/\n", cat.root, ln.Addr())
 
 	srv := &http.Server{Handler: newViewer(cat).handler()}
 	go func() {
@@ -78,10 +69,9 @@ func view(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		srv.Close()
 	}()
 	if err := srv.Serve(ln); !errors.Is(err, http.ErrServerClosed) {
-		fmt.Fprintf(stderr, "leandoc: %v\n", err)
-		return 1
+		return err
 	}
-	return 0
+	return nil
 }
 
 type node struct {

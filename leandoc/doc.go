@@ -7,7 +7,7 @@
 //	leandoc [-C DIR] decl SYMBOL
 //	leandoc [-C DIR] refs to|from SYMBOL
 //	leandoc [-C DIR] view [-addr ADDRESS] [-port PORT]
-//	leandoc help
+//	leandoc help [query|decl|refs|view]
 //
 // The project is the one the working directory is in, or DIR is in:
 // the nearest directory, going up, with a lean-toolchain. Only view
@@ -112,6 +112,9 @@
 //
 //	leandoc view -port 8000
 //
+//	-addr   address view listens on (default: 127.0.0.1)
+//	-port   port view listens on (default: 8000)
+//
 // An agent sets what every open page shows by posting a view:
 //
 //	curl -d '{"root": "Nat.add_comm", "reveal": ["Nat.succ_add"]}' localhost:8000/api/jump
@@ -140,13 +143,10 @@
 // # Reference: flags and exit status
 //
 //	-C      a directory of the project, given first (default: working directory)
-//	-addr   address view listens on (default: 127.0.0.1)
-//	-port   port view listens on (default: 8000)
 //
-// The exit status is 0 for an answer, a miss included, 1 for a failure,
-// and 2 for a command line leandoc cannot read. This help is written
-// to stdout when asked for with help or -h; a command line that cannot
-// be read gets the usage lines on stderr.
+// An answer (including a miss) or help goes to stdout with status 0.
+// Errors go to stderr with status 1. The flags -h, -help, and --help
+// print brief usage to stderr with status 2.
 //
 // # Reference: routes of view
 //
