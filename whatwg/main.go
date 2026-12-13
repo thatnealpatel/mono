@@ -21,7 +21,6 @@ import (
 	"fmt"
 	"io"
 	"iter"
-	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -38,110 +37,194 @@ var (
 )
 
 func main() {
-	log.SetFlags(0)
+	os.Exit(cli(os.Args[1:], os.Stdout, os.Stderr))
+}
 
-	if help(os.Args[1:], os.Stderr) {
-		return
+// cli runs whatwg with args and returns the exit status.
+// Help and argument validation happen before any cache
+// or network access.
+func cli(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprint(stderr, "whatwg: missing command\n"+briefUsage)
+		return 1
+	}
+	sub, rest := args[0], args[1:]
+	if sub == "help" {
+		return helpCmd(rest, stdout, stderr)
+	}
+	if isHelpFlag(sub) {
+		fmt.Fprint(stderr, briefUsage)
+		return 2
+	}
+	cmd, ok := commands[sub]
+	if !ok {
+		fmt.Fprintf(stderr, "whatwg: unknown command %q\n%s", sub, briefUsage)
+		return 1
+	}
+	if len(rest) > 0 && isHelpFlag(rest[0]) {
+		fmt.Fprintf(stderr, "usage: whatwg %s\nRun 'whatwg help %s' for details.\n", cmd.synopsis, sub)
+		return 2
+	}
+	var run func() error
+	if sub == "algo" {
+		fs := flag.NewFlagSet("whatwg algo", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		list := fs.Bool("list", false, "")
+		// -list was accepted anywhere before --.
+		for i, arg := range rest {
+			if arg == "--" {
+				break
+			}
+			if arg == "-list" && i > 0 {
+				rest = append([]string{"-list"}, slices.Delete(rest, i, i+1)...)
+				break
+			}
+		}
+		if err := fs.Parse(rest); err != nil {
+			if err == flag.ErrHelp {
+				fmt.Fprintf(stderr, "usage: whatwg %s\nRun 'whatwg help algo' for details.\n", cmd.synopsis)
+				return 2
+			}
+			fmt.Fprintf(stderr, "whatwg: %v\nusage: whatwg %s\n", err, cmd.synopsis)
+			return 1
+		}
+		switch {
+		case *list && fs.NArg() > 0:
+			fmt.Fprintf(stderr, "whatwg: algo -list takes no operands\nusage: whatwg %s\n", cmd.synopsis)
+			return 1
+		case *list:
+			run = whatwgAlgoList
+		case fs.NArg() == 0:
+			fmt.Fprintf(stderr, "whatwg: algo: missing <name-or-id>\nusage: whatwg %s\n", cmd.synopsis)
+			return 1
+		default:
+			q := strings.Join(fs.Args(), " ")
+			run = func() error { return whatwgAlgoShow(q) }
+		}
+	} else {
+		ops := rest
+		if len(ops) > 0 && ops[0] == "--" {
+			ops = ops[1:]
+		}
+		// state joins multi-word names; the rest take one
+		// operand.
+		if len(ops) == 0 || (sub != "state" && len(ops) > 1) {
+			fmt.Fprintf(stderr, "usage: whatwg %s\n", cmd.synopsis)
+			return 1
+		}
+		switch sub {
+		case "section":
+			run = func() error { return whatwgSection(ops[0]) }
+		case "state":
+			q := strings.Join(ops, " ")
+			run = func() error { return whatwgState(q) }
+		case "element":
+			run = func() error { return whatwgElement(ops[0]) }
+		case "anchor":
+			run = func() error { return whatwgAnchor(ops[0]) }
+		}
 	}
 
 	cacheDir = os.Getenv("WHATWG_CACHE_DIR")
 	if cacheDir == "" {
 		base, err := os.UserCacheDir()
 		if err != nil {
-			log.Fatal(err)
+			fmt.Fprintln(stderr, err)
+			return 1
 		}
 		cacheDir = filepath.Join(base, "whatwg")
 	}
-
-	args := os.Args[1:]
-	if len(args) == 0 {
-		fmt.Fprint(os.Stderr, usage)
-		os.Exit(2)
+	if err := run(); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
 	}
-
-	sub := args[0]
-	rest := args[1:]
-
-	var err error
-	switch sub {
-	case "section":
-		if len(rest) == 0 {
-			fmt.Fprintln(os.Stderr, "usage: whatwg section <secno>")
-			os.Exit(2)
-		}
-		err = whatwgSection(rest[0])
-	case "state":
-		if len(rest) == 0 {
-			fmt.Fprintln(os.Stderr, "usage: whatwg state <name-or-secno>")
-			os.Exit(2)
-		}
-		err = whatwgState(strings.Join(rest, " "))
-	case "element":
-		if len(rest) == 0 {
-			fmt.Fprintln(os.Stderr, "usage: whatwg element <name>")
-			os.Exit(2)
-		}
-		err = whatwgElement(rest[0])
-	case "algo":
-		fs := flag.NewFlagSet("whatwg "+sub, flag.ExitOnError)
-		list := fs.Bool("list", false, "list mode")
-		var reordered []string
-		for _, a := range rest {
-			if a == "-list" {
-				reordered = append([]string{a}, reordered...)
-			} else {
-				reordered = append(reordered, a)
-			}
-		}
-		fs.Parse(reordered)
-		if *list {
-			err = whatwgAlgoList()
-		} else if fs.NArg() == 0 {
-			fmt.Fprintln(os.Stderr, "usage: whatwg algo [-list] <name-or-id>")
-			os.Exit(2)
-		} else {
-			err = whatwgAlgoShow(strings.Join(fs.Args(), " "))
-		}
-	case "anchor":
-		if len(rest) == 0 {
-			fmt.Fprintln(os.Stderr, "usage: whatwg anchor <slug>")
-			os.Exit(2)
-		}
-		err = whatwgAnchor(rest[0])
-	default:
-		fmt.Fprint(os.Stderr, usage)
-		os.Exit(2)
-	}
-
-	if err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
+	return 0
 }
+
+func isHelpFlag(s string) bool {
+	return s == "-h" || s == "-help" || s == "--help"
+}
+
+type command struct {
+	synopsis string
+	doc      string
+}
+
+var commands = map[string]command{
+	"section": {"section <secno>", `Print a section by section number as JSON: secno, title,
+size_bytes, and children (secno, title, size_bytes).
+
+  whatwg section 13.2.5
+`},
+	"state": {"state <name-or-secno>", `Print a tokenizer state (section 13.2.5.x) as JSON with its
+kind ("switch" or "steps") and, for switch states, its rules.
+The name may be a title, an id, or a title without " state";
+multiple words are joined with spaces.
+
+  whatwg state 13.2.5.1
+  whatwg state data
+`},
+	"element": {"element <name>", `Print element parsing properties as JSON: element, secno,
+content_model, tokenizer_state, content_attributes.
+
+  whatwg element template
+`},
+	"algo": {"algo -list | <name-or-id>", `List algorithm blocks or print one.
+
+Flags:
+  -list   print every algorithm block as one JSON object per
+          line (secno, anchor, name); takes no operands.
+
+Without -list, <name-or-id> is an anchor, a name, or a secno;
+extra words are joined with spaces. Output is JSON including
+the block's raw HTML. Use "--" to end flags.
+
+  whatwg algo -list
+  whatwg algo "parse error"
+`},
+	"anchor": {"anchor <slug>", `Print the fragment at #slug as JSON (anchor, html). A leading
+"#" is accepted.
+
+  whatwg anchor parsing-main-inbody
+`},
+}
+
+const briefUsage = "usage: whatwg <command> [args]\nRun 'whatwg help' for details.\n"
 
 const usage = `usage: whatwg <command> [args]
 
+Traverse the WHATWG HTML spec, printing JSON on stdout.
+The spec is cached and rechecked at most once a day;
+WHATWG_CACHE_DIR overrides the cache directory.
+
+Commands:
   section <secno>         print a section by secno (e.g. 13.2.5)
   state <name-or-secno>   print tokenizer state switch
   element <name>          element parsing properties
-  algo -list              list algorithm blocks
-  algo <name-or-id>       print one algorithm block
+  algo -list | <name-or-id>
+                          list algorithm blocks (-list) or print one
   anchor <slug>           print fragment at #slug
-  help                    print this usage
+  help [command]          print this help or help for a command
+
+Run 'whatwg help <command>' for details.
 `
 
-// help reports whether args ask for usage,
-// printing it to w if they do.
-func help(args []string, w io.Writer) bool {
-	if len(args) == 0 {
-		return false
+// helpCmd implements "whatwg help [command]".
+func helpCmd(args []string, stdout, stderr io.Writer) int {
+	switch len(args) {
+	case 0:
+		fmt.Fprint(stdout, usage)
+		return 0
+	case 1:
+		if c, ok := commands[args[0]]; ok {
+			fmt.Fprintf(stdout, "usage: whatwg %s\n\n%s", c.synopsis, c.doc)
+			return 0
+		}
+		fmt.Fprintf(stderr, "whatwg: unknown help topic %q\nRun 'whatwg help' for details.\n", args[0])
+	default:
+		fmt.Fprintf(stderr, "whatwg: help: too many arguments\n")
 	}
-	switch args[0] {
-	case "help", "-h", "--help":
-		fmt.Fprint(w, usage)
-		return true
-	}
-	return false
+	return 1
 }
 
 func whatwgSection(secno string) error {
