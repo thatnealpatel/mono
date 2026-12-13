@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -416,28 +417,63 @@ func TestNoOvershoot(t *testing.T) {
 	}
 }
 
-func TestHelp(t *testing.T) {
-	tests := []struct {
-		name string
-		args []string
-		want bool
-	}{
-		{"Help", []string{"help"}, true},
-		{"Short", []string{"-h"}, true},
-		{"Long", []string{"--help"}, true},
-		{"NoArgs", nil, false},
-		{"SingleDash", []string{"-help"}, false},
-		{"NotFirst", []string{"x", "help"}, false},
+func run(args []string, stdin string) (code int, stdout, stderr string) {
+	var o, e bytes.Buffer
+	code = cli(args, strings.NewReader(stdin), &o, &e)
+	return code, o.String(), e.String()
+}
+
+func TestCLIHelp(t *testing.T) {
+	code, out, errs := run([]string{"help"}, "")
+	if code != 0 || errs != "" || !strings.Contains(out, "gocmt help") {
+		t.Errorf("help = %d, %q, %q", code, out, errs)
 	}
-	for _, tt := range tests {
+	for _, flagArg := range []string{"-h", "-help", "--help"} {
+		code, out, errs := run([]string{flagArg}, "")
+		if code != 2 || out != "" || errs != brief {
+			t.Errorf("%s = %d, %q, %q", flagArg, code, out, errs)
+		}
+	}
+	code, out, errs = run([]string{"-w", "-h"}, "")
+	if code != 2 || out != "" || errs != brief {
+		t.Errorf("-w -h = %d, %q, %q", code, out, errs)
+	}
+	code, out, errs = run([]string{"help", "bogus"}, "")
+	if code != 1 || out != "" || !strings.Contains(errs, "bogus") {
+		t.Errorf("help bogus = %d, %q, %q", code, out, errs)
+	}
+}
+
+func TestCLIErrors(t *testing.T) {
+	bad := filepath.Join(t.TempDir(), "missing.go")
+	for _, tt := range []struct {
+		name  string
+		args  []string
+		stdin string
+	}{
+		{"BadFlag", []string{"-x"}, ""},
+		{"MissingFile", []string{bad}, ""},
+		{"StdinParse", nil, "not go"},
+	} {
 		t.Run(tt.name, func(t *testing.T) {
-			var buf bytes.Buffer
-			if got, want := help(tt.args, &buf), tt.want; got != want {
-				t.Errorf("help(%q) = %t, want %t", tt.args, got, want)
-			}
-			if got, want := buf.String() == usage, tt.want; got != want {
-				t.Errorf("help(%q) wrote %q", tt.args, buf.String())
+			code, out, errs := run(tt.args, tt.stdin)
+			if code != 1 || out != "" || !strings.HasPrefix(errs, "gocmt: ") {
+				t.Errorf("= %d, %q, %q", code, out, errs)
 			}
 		})
+	}
+}
+
+func TestCLIStdin(t *testing.T) {
+	code, out, errs := run(nil, "package p\n")
+	if code != 0 || out != "package p\n" || errs != "" {
+		t.Errorf("= %d, %q, %q", code, out, errs)
+	}
+}
+
+func TestCLIDoubleDash(t *testing.T) {
+	code, out, errs := run([]string{"--", "-h"}, "")
+	if code != 1 || out != "" || errs == "" {
+		t.Errorf("= %d, %q, %q", code, out, errs)
 	}
 }

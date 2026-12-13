@@ -28,7 +28,6 @@ import (
 	"go/token"
 	"io"
 	"io/fs"
-	"log"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -49,76 +48,101 @@ const (
 )
 
 var (
-	list   = flag.Bool("l", false, "list files whose formatting differs")
-	write  = flag.Bool("w", false, "write result to (source) file instead of stdout")
-	doDiff = flag.Bool("d", false, "display diffs instead of rewriting files")
+	list   bool
+	write  bool
+	doDiff bool
 )
 
 func main() {
-	log.SetFlags(0)
-	log.SetPrefix("gocmt: ")
-	if help(os.Args[1:], os.Stderr) {
-		return
-	}
-	flag.Usage = func() { fmt.Fprint(os.Stderr, usage) }
-	flag.Parse()
+	os.Exit(cli(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+}
 
-	if flag.NArg() == 0 {
-		src, err := io.ReadAll(os.Stdin)
+// cli runs gocmt and returns its exit status: 0 on success, 1 for invalid
+// invocations and runtime errors, 2 for -h, -help, or --help.
+func cli(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	if len(args) > 0 && args[0] == "help" {
+		if len(args) > 1 {
+			fmt.Fprintf(stderr, "gocmt: unknown help topic %q\nRun 'gocmt help' for details.\n", strings.Join(args[1:], " "))
+			return 1
+		}
+		fmt.Fprint(stdout, helpText)
+		return 0
+	}
+	fs := flag.NewFlagSet("gocmt", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	fs.BoolVar(&list, "l", false, "")
+	fs.BoolVar(&write, "w", false, "")
+	fs.BoolVar(&doDiff, "d", false, "")
+	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			fmt.Fprint(stderr, brief)
+			return 2
+		}
+		fmt.Fprintf(stderr, "gocmt: %v\n%s", err, brief)
+		return 1
+	}
+
+	if fs.NArg() == 0 {
+		src, err := io.ReadAll(stdin)
 		if err != nil {
-			log.Fatal(err)
+			fmt.Fprintf(stderr, "gocmt: %v\n", err)
+			return 1
 		}
 		out, err := process("<stdin>", src)
 		if err != nil {
-			log.Fatal(err)
+			fmt.Fprintf(stderr, "gocmt: %v\n", err)
+			return 1
 		}
-		os.Stdout.Write(out)
-		return
+		stdout.Write(out)
+		return 0
 	}
 
 	status := 0
-	for _, arg := range flag.Args() {
-		if err := visit(arg); err != nil {
-			log.Print(err)
-			status = 2
+	for _, arg := range fs.Args() {
+		if err := visit(arg, stdout); err != nil {
+			fmt.Fprintf(stderr, "gocmt: %v\n", err)
+			status = 1
 		}
 	}
-	os.Exit(status)
+	return status
 }
 
-const usage = `usage: gocmt [-l] [-w] [-d] [<path>...]
-       gocmt help
-
-Reformats the comments of the Go files at each path,
-or of standard input when no path is given.
-
-flags:
-  -l   list files whose formatting differs
-  -w   write result to (source) file instead of stdout
-  -d   display diffs instead of rewriting files
+const brief = `usage: gocmt [-l] [-w] [-d] [path ...]
+Run 'gocmt help' for details.
 `
 
-// help reports whether args ask for usage,
-// printing it to w if they do.
-func help(args []string, w io.Writer) bool {
-	if len(args) == 0 {
-		return false
-	}
-	switch args[0] {
-	case "help", "-h", "--help":
-		fmt.Fprint(w, usage)
-		return true
-	}
-	return false
-}
+const helpText = `usage: gocmt [-l] [-w] [-d] [path ...]
+       gocmt help
 
-func visit(path string) error {
+gocmt rewraps the // comment blocks of Go source files to
+the house style: even line lengths, with the width chosen
+from the line that follows each block.
+
+Without paths, gocmt reads a Go file from standard input and
+writes the result to standard output. Each path is a Go file
+or a directory, which is searched recursively for .go files
+(skipping dot directories, vendor, and testdata). Without
+-l, -w, or -d, the result for each file is written to
+standard output.
+
+Flags:
+  -l  list files whose formatting differs
+  -w  write result to (source) file instead of stdout
+  -d  display diffs instead of rewriting files
+
+Package doc comments, comments on line 1, generated files,
+block and trailing comments, and godoc structure (lists,
+headings, indented code, directives) are left as written.
+The -d flag runs diff(1).
+`
+
+func visit(path string, stdout io.Writer) error {
 	info, err := os.Stat(path)
 	if err != nil {
 		return err
 	}
 	if !info.IsDir() {
-		return handle(path)
+		return handle(path, stdout)
 	}
 	return filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -132,13 +156,13 @@ func visit(path string) error {
 			return nil
 		}
 		if strings.HasSuffix(name, ".go") && !strings.HasPrefix(name, ".") {
-			return handle(p)
+			return handle(p, stdout)
 		}
 		return nil
 	})
 }
 
-func handle(name string) error {
+func handle(name string, stdout io.Writer) error {
 	src, err := os.ReadFile(name)
 	if err != nil {
 		return err
@@ -148,31 +172,32 @@ func handle(name string) error {
 		return err
 	}
 	changed := !bytes.Equal(src, out)
-	if *list && changed {
-		fmt.Println(name)
+	if list && changed {
+		fmt.Fprintln(stdout, name)
 	}
-	if *doDiff && changed {
-		diff(name, src, out)
+	if doDiff && changed {
+		if err := diff(stdout, name, src, out); err != nil {
+			return err
+		}
 	}
-	if *write && changed {
+	if write && changed {
 		if err := os.WriteFile(name, out, 0o644); err != nil {
 			return err
 		}
 	}
-	if !*list && !*write && !*doDiff {
-		os.Stdout.Write(out)
+	if !list && !write && !doDiff {
+		stdout.Write(out)
 	}
 	return nil
 }
 
-// diff shows old versus new for -d. It
-// shells out to diff(1), so an internal
-// diff would be needed to run where that
+// diff shows old versus new for -d. It shells out to diff(1),
+// so an internal diff would be needed to run where that
 // command is missing.
-func diff(name string, old, new []byte) {
+func diff(stdout io.Writer, name string, old, new []byte) error {
 	dir, err := os.MkdirTemp("", "gocmt")
 	if err != nil {
-		log.Fatal(err)
+		return err
 	}
 	defer os.RemoveAll(dir)
 	a := filepath.Join(dir, "old")
@@ -180,8 +205,9 @@ func diff(name string, old, new []byte) {
 	os.WriteFile(a, old, 0o600)
 	os.WriteFile(b, new, 0o600)
 	cmd := exec.Command("diff", "-u", "--label", name+".orig", "--label", name, a, b)
-	cmd.Stdout = os.Stdout
+	cmd.Stdout = stdout
 	cmd.Run()
+	return nil
 }
 
 // process returns src with every eligible comment group
