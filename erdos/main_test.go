@@ -363,27 +363,56 @@ func TestParseForumPostsReplies(t *testing.T) {
 	}
 }
 
-func TestHelp(t *testing.T) {
+func TestCLI(t *testing.T) {
 	tests := []struct {
-		name string
-		args []string
-		want bool
+		name   string
+		args   []string
+		code   int
+		stdout string // substring; "" means must be empty
+		stderr string // substring; "" means must be empty
 	}{
-		{"Help", []string{"help"}, true},
-		{"Short", []string{"-h"}, true},
-		{"Long", []string{"--help"}, true},
-		{"NoArgs", nil, false},
-		{"SingleDash", []string{"-help"}, false},
-		{"NotFirst", []string{"x", "help"}, false},
+		{"Help", []string{"help"}, 0, "usage: erdos <command>", ""},
+		{"HelpList", []string{"help", "list"}, 0, "usage: erdos list", ""},
+		{"HelpSearch", []string{"help", "search"}, 0, "usage: erdos search", ""},
+		{"HelpFetch", []string{"help", "fetch"}, 0, "usage: erdos fetch", ""},
+		{"HelpUnknown", []string{"help", "nope"}, 1, "", "unknown help topic"},
+		{"HelpExtra", []string{"help", "list", "x"}, 1, "", "unknown help topic"},
+		{"NoArgs", nil, 1, "", "usage: erdos <command>"},
+		{"Short", []string{"-h"}, 2, "", "Run 'erdos help' for details."},
+		{"SingleDash", []string{"-help"}, 2, "", "Run 'erdos help' for details."},
+		{"Long", []string{"--help"}, 2, "", "Run 'erdos help' for details."},
+		{"CmdFlagHelp", []string{"search", "-h"}, 2, "", "Run 'erdos help search' for details."},
+		{"CmdFlagLong", []string{"fetch", "--help"}, 2, "", "Run 'erdos help fetch' for details."},
+		{"Unknown", []string{"bogus"}, 1, "", "unknown command"},
+		{"ListExtra", []string{"list", "x"}, 1, "", "unexpected argument"},
+		{"SearchMissing", []string{"search"}, 1, "", "missing query"},
+		{"SearchDashDashMissing", []string{"search", "--"}, 1, "", "missing query"},
+		{"FetchMissing", []string{"fetch"}, 1, "", "missing problem number"},
+		{"FetchExtra", []string{"fetch", "1", "2"}, 1, "", "unexpected argument"},
+		{"FetchZero", []string{"fetch", "0"}, 1, "", "invalid problem number"},
+		{"FetchInvalid", []string{"fetch", "../x"}, 1, "", "invalid problem number"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			var buf bytes.Buffer
-			if got, want := help(tt.args, &buf), tt.want; got != want {
-				t.Errorf("help(%q) = %t, want %t", tt.args, got, want)
+			cache := filepath.Join(t.TempDir(), "cache")
+			t.Setenv("ERDOS_CACHE_DIR", cache)
+			t.Setenv("RETRIEVAL_HOST", "")
+			var stdout, stderr bytes.Buffer
+			if got := cli(tt.args, &stdout, &stderr); got != tt.code {
+				t.Errorf("cli(%q) = %d, want %d", tt.args, got, tt.code)
 			}
-			if got, want := buf.String() == usage, tt.want; got != want {
-				t.Errorf("help(%q) wrote %q", tt.args, buf.String())
+			check := func(name, got, want string) {
+				if want == "" && got != "" {
+					t.Errorf("%s = %q, want empty", name, got)
+				}
+				if !strings.Contains(got, want) {
+					t.Errorf("%s = %q, want substring %q", name, got, want)
+				}
+			}
+			check("stdout", stdout.String(), tt.stdout)
+			check("stderr", stderr.String(), tt.stderr)
+			if _, err := os.Stat(cache); err == nil {
+				t.Errorf("cli(%q) touched the cache directory", tt.args)
 			}
 		})
 	}

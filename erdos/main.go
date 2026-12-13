@@ -18,7 +18,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	neturl "net/url"
 	"os"
@@ -35,56 +34,100 @@ import (
 var httpClient = &http.Client{Timeout: 30 * time.Second}
 
 func main() {
-	log.SetFlags(0)
+	os.Exit(cli(os.Args[1:], os.Stdout, os.Stderr))
+}
 
-	if help(os.Args[1:], os.Stderr) {
-		return
+// cli runs erdos with args (excluding the program
+// name) and returns the exit status. Help and argument
+// validation happen before any setup, I/O, or network.
+func cli(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 0 {
+		fmt.Fprint(stderr, briefUsage)
+		return 1
 	}
-	if len(os.Args) < 2 {
-		fmt.Fprint(os.Stderr, usage)
-		os.Exit(2)
+	cmd, rest := args[0], args[1:]
+	switch cmd {
+	case "-h", "-help", "--help":
+		fmt.Fprint(stderr, briefUsage)
+		return 2
+	case "help":
+		return cmdHelp(rest, stdout, stderr)
+	}
+	if _, ok := commandHelp[cmd]; !ok {
+		fmt.Fprintf(stderr, "erdos: unknown command %q\nRun 'erdos help' for details.\n", cmd)
+		return 1
+	}
+
+	if len(rest) > 0 {
+		switch rest[0] {
+		case "-h", "-help", "--help":
+			fmt.Fprintf(stderr, "%s\nRun 'erdos help %s' for details.\n", synopsis(cmd), cmd)
+			return 2
+		case "--":
+			rest = rest[1:]
+		}
+	}
+
+	var run func() error
+	switch cmd {
+	case "list":
+		if len(rest) > 0 {
+			return usageErr(stderr, cmd, "unexpected argument %q", rest[0])
+		}
+		run = cmdList
+	case "search":
+		if len(rest) == 0 {
+			return usageErr(stderr, cmd, "missing query")
+		}
+		run = func() error { return cmdSearch(strings.Join(rest, " ")) }
+	case "fetch":
+		if len(rest) == 0 {
+			return usageErr(stderr, cmd, "missing problem number")
+		}
+		if len(rest) > 1 {
+			return usageErr(stderr, cmd, "unexpected argument %q", rest[1])
+		}
+		if !problemNumber.MatchString(rest[0]) {
+			return usageErr(stderr, cmd, "invalid problem number %q", rest[0])
+		}
+		run = func() error { return cmdFetch(rest[0]) }
 	}
 
 	erdosCacheDir = os.Getenv("ERDOS_CACHE_DIR")
 	if erdosCacheDir == "" {
 		base, err := os.UserCacheDir()
 		if err != nil {
-			log.Fatal(err)
+			fmt.Fprintf(stderr, "erdos: %v\n", err)
+			return 1
 		}
 		erdosCacheDir = filepath.Join(base, "erdos")
 	}
 
 	if os.Getenv("RETRIEVAL_HOST") == "" {
 		if err := ensureRepo(); err != nil {
-			fmt.Fprintf(os.Stderr, "erdos: %v\n", err)
-			os.Exit(1)
+			fmt.Fprintf(stderr, "erdos: %v\n", err)
+			return 1
 		}
 	}
 
-	var err error
-	switch os.Args[1] {
-	case "list":
-		err = cmdList()
-	case "search":
-		if len(os.Args) < 3 {
-			fmt.Fprintln(os.Stderr, "usage: erdos search <query>")
-			os.Exit(2)
-		}
-		err = cmdSearch(strings.Join(os.Args[2:], " "))
-	case "fetch":
-		if len(os.Args) < 3 {
-			fmt.Fprintln(os.Stderr, "usage: erdos fetch <N>")
-			os.Exit(2)
-		}
-		err = cmdFetch(os.Args[2])
-	default:
-		fmt.Fprint(os.Stderr, usage)
-		os.Exit(2)
+	if err := run(); err != nil {
+		fmt.Fprintf(stderr, "erdos: %v\n", err)
+		return 1
 	}
+	return 0
+}
 
-	if err != nil {
-		log.Fatal(err)
-	}
+var problemNumber = regexp.MustCompile(`^0*[1-9][0-9]*$`)
+
+func synopsis(cmd string) string {
+	line, _, _ := strings.Cut(commandHelp[cmd], "\n")
+	return line
+}
+
+func usageErr(w io.Writer, cmd, format string, args ...any) int {
+	fmt.Fprintf(w, "erdos %s: %s\n%s\nRun 'erdos help %s' for details.\n",
+		cmd, fmt.Sprintf(format, args...), synopsis(cmd), cmd)
+	return 1
 }
 
 var (
@@ -94,26 +137,60 @@ var (
 
 const erdosRemote = "git@github.com:teorth/erdosproblems.git"
 
-const usage = `usage: erdos <command> [args]
-
-  list              all problems as JSON
-  search <query>    BM25 search over comments+tags
-  fetch <N>         fetch problem and comments from erdosproblems.com
-  help              print this usage
+const briefUsage = `usage: erdos <command> [args]
+Run 'erdos help' for details.
 `
 
-// help reports whether args ask for usage,
-// printing it to w if they do.
-func help(args []string, w io.Writer) bool {
+const usage = `usage: erdos <command> [args]
+
+Look up Erdős problems and their comments.
+
+Commands:
+  list              print all problems as JSON
+  search <query>    BM25 search over comments and tags
+  fetch <N>         fetch problem N and its comments from erdosproblems.com
+  help [command]    print this help, or help for one command
+
+Environment:
+  ERDOS_CACHE_DIR   cache directory (default: user cache dir/erdos)
+  RETRIEVAL_HOST    if set, list and search query this retrieval server
+                    instead of a local clone of erdosproblems
+
+Run 'erdos help <command>' for details.
+`
+
+var commandHelp = map[string]string{
+	"list": `usage: erdos list
+
+Print all problems as JSON on stdout. Takes no arguments.
+Without RETRIEVAL_HOST, clones or refreshes a local copy of
+erdosproblems (at most once per day).
+`,
+	"search": `usage: erdos search [--] <query>...
+
+BM25 search over problem comments and tags. Results are JSON on
+stdout. Multiple words are joined with spaces. Use -- for a
+literal -h, -help, or --help.
+`,
+	"fetch": `usage: erdos fetch [--] <N>
+
+Fetch problem N (a positive integer) and its forum comments
+from erdosproblems.com and print them as JSON. Results are cached
+for a day.
+`,
+}
+
+func cmdHelp(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		return false
+		fmt.Fprint(stdout, usage)
+		return 0
 	}
-	switch args[0] {
-	case "help", "-h", "--help":
-		fmt.Fprint(w, usage)
-		return true
+	if len(args) == 1 && commandHelp[args[0]] != "" {
+		fmt.Fprint(stdout, commandHelp[args[0]])
+		return 0
 	}
-	return false
+	fmt.Fprintf(stderr, "erdos: unknown help topic %q\nRun 'erdos help' for details.\n", strings.Join(args, " "))
+	return 1
 }
 
 func cmdList() error {
