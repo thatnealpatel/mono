@@ -5,7 +5,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -23,44 +22,106 @@ var (
 )
 
 func main() {
-	if help(os.Args[1:], os.Stderr) {
-		return
-	}
-	flag.Usage = func() { fmt.Fprint(os.Stderr, usage) }
+	os.Exit(cli(os.Args[1:], os.Stdout, os.Stderr))
+}
 
-	var ghpat string
-	flag.StringVar(&ghpat, "ghpat", "", "GitHub personal access token")
-	flag.Parse()
+const usage = `ghdl downloads the issues and comments of a GitHub repository
+into a local cache, using ETags so repeated runs only fetch changes.
 
-	if ghpat == "" {
-		ghpat = os.Getenv("GITHUB_TOKEN")
+usage: ghdl [-ghpat <token>] <owner/repo>
+       ghdl [-ghpat <token>] rate
+       ghdl help
+
+commands:
+  <owner/repo>   download the issues of a repository
+  rate           print core and search API quotas and reset times
+  help           print this help
+
+flags:
+  -ghpat   GitHub personal access token (default: $GITHUB_TOKEN)
+
+environment:
+  GITHUB_TOKEN     token used when -ghpat is not given
+  GHDL_CACHE_DIR   cache root (default: <user cache dir>/ghdl)
+
+Issues are written to <cache>/<owner/repo>/<number>/. Progress and
+the rate limit are reported on stderr.
+`
+
+const briefUsage = `usage: ghdl [-ghpat <token>] <owner/repo> | rate
+Run 'ghdl help' for details.
+`
+
+// cli runs ghdl and returns its exit status.
+func cli(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("ghdl", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	ghpat := fs.String("ghpat", "", "GitHub personal access token")
+	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			fmt.Fprint(stderr, briefUsage)
+			return 2
+		}
+		fmt.Fprintf(stderr, "ghdl: %v\n", err)
+		return 1
 	}
-	if ghpat == "" {
-		log.Fatal("provide -ghpat or set GITHUB_TOKEN")
+	rest := fs.Args()
+	if len(rest) == 0 {
+		fmt.Fprint(stderr, briefUsage)
+		return 1
+	}
+
+	cmd, rest := rest[0], rest[1:]
+	if cmd == "help" {
+		if len(rest) > 0 {
+			fmt.Fprintf(stderr, "ghdl: unknown help topic %q\nRun 'ghdl help' for details.\n", strings.Join(rest, " "))
+			return 1
+		}
+		fmt.Fprint(stdout, usage)
+		return 0
+	}
+	if cmd == "rate" && len(rest) > 0 {
+		switch rest[0] {
+		case "-h", "-help", "--help":
+			fmt.Fprint(stderr, briefUsage)
+			return 2
+		}
+	}
+	if len(rest) > 0 {
+		fmt.Fprintf(stderr, "ghdl: unexpected argument %q\n", rest[0])
+		return 1
+	}
+	if cmd != "rate" {
+		if owner, name, ok := strings.Cut(cmd, "/"); !ok || owner == "" || name == "" || strings.Contains(name, "/") {
+			fmt.Fprintf(stderr, "ghdl: invalid command or repository %q (want owner/repo)\n", cmd)
+			return 1
+		}
+	}
+
+	token := *ghpat
+	if token == "" {
+		token = os.Getenv("GITHUB_TOKEN")
+	}
+	if token == "" {
+		fmt.Fprintln(stderr, "ghdl: provide -ghpat or set GITHUB_TOKEN")
+		return 1
 	}
 
 	client = &http.Client{
 		Timeout:   30 * time.Second,
-		Transport: &authTransport{token: ghpat, rt: http.DefaultTransport},
+		Transport: &authTransport{token: token, rt: http.DefaultTransport},
 	}
-
-	args := flag.Args()
-	if len(args) == 0 {
-		fmt.Fprint(os.Stderr, usage)
-		os.Exit(2)
-	}
-
 	var err error
-	switch args[0] {
-	case "rate":
+	if cmd == "rate" {
 		err = rateLimit()
-	default:
-		repo = args[0]
+	} else {
+		repo = cmd
 		cacheRoot := os.Getenv("GHDL_CACHE_DIR")
 		if cacheRoot == "" {
-			base, err := os.UserCacheDir()
-			if err != nil {
-				log.Fatal(err)
+			base, cerr := os.UserCacheDir()
+			if cerr != nil {
+				fmt.Fprintf(stderr, "ghdl: %v\n", cerr)
+				return 1
 			}
 			cacheRoot = filepath.Join(base, "ghdl")
 		}
@@ -68,33 +129,10 @@ func main() {
 		err = scrape()
 	}
 	if err != nil {
-		log.Fatal(err)
+		fmt.Fprintf(stderr, "ghdl: %v\n", err)
+		return 1
 	}
-}
-
-const usage = `usage: ghdl [-ghpat <token>] <owner/repo>
-       ghdl [-ghpat <token>] rate
-       ghdl help
-
-  <owner/repo>   download the issues of a repository
-  rate           print the API rate limit
-
-flags:
-  -ghpat   GitHub personal access token (default: $GITHUB_TOKEN)
-`
-
-// help reports whether args ask for usage,
-// printing it to w if they do.
-func help(args []string, w io.Writer) bool {
-	if len(args) == 0 {
-		return false
-	}
-	switch args[0] {
-	case "help", "-h", "--help":
-		fmt.Fprint(w, usage)
-		return true
-	}
-	return false
+	return 0
 }
 
 var client *http.Client
