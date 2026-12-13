@@ -23,24 +23,32 @@ func main() {
 }
 
 func cli(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	if len(args) == 0 {
-		usage(stderr)
-		return 2
-	}
-	switch args[0] {
-	case "help", "-h", "--help":
-		usage(stderr)
+	if len(args) > 0 && args[0] == "help" {
+		if len(args) > 1 {
+			fmt.Fprintf(stderr, "sagedoc: unknown help topic %q\nRun 'sagedoc help' for details.\n", strings.Join(args[1:], " "))
+			return 1
+		}
+		fmt.Fprint(stdout, helpText)
 		return 0
 	}
 
 	verbose := false
-	if args[0] == "-v" {
+	if len(args) > 0 && args[0] == "-v" {
 		verbose = true
 		args = args[1:]
-		if len(args) == 0 {
-			usage(stderr)
+	}
+	if len(args) > 0 {
+		switch args[0] {
+		case "--":
+			args = args[1:]
+		case "-h", "-help", "--help":
+			fmt.Fprint(stderr, briefUsage)
 			return 2
 		}
+	}
+	if len(args) == 0 {
+		fmt.Fprint(stderr, "sagedoc: missing query\n"+briefUsage)
+		return 1
 	}
 	query := strings.Join(args, " ")
 
@@ -77,8 +85,11 @@ func cli(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func usage(writer io.Writer) {
-	fmt.Fprint(writer, `usage: sagedoc [-v] <query...>
+const briefUsage = `usage: sagedoc [-v] [--] <query...>
+Run 'sagedoc help' for details.
+`
+
+const helpText = `usage: sagedoc [-v] [--] <query...>
        sagedoc help
 
 Exact-name lookup and BM25 search over the documented public namespace
@@ -86,6 +97,7 @@ exported by sage.all, returned as a JSON envelope.
 
 A single whitespace-free query is an exact, case-sensitive lookup.
 Anything containing whitespace is a ranked prose search.
+Use -- before a query starting with help or a flag.
 
 examples:
 	sagedoc GF
@@ -98,8 +110,7 @@ flags:
 environment:
   SAGEDOC_PYTHON      required Sage Python interpreter
   SAGEDOC_CACHE_DIR   index cache (default: ~/.cache/sagedoc)
-`)
-}
+`
 
 func isExactQuery(query string) bool {
 	return strings.IndexFunc(query, unicode.IsSpace) < 0

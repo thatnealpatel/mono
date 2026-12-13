@@ -126,17 +126,32 @@ func runQueryJSON(t *testing.T, index *indexing.Index, query string, verbose boo
 	return value
 }
 
+func TestCLIHelp(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	if got := cli(t.Context(), []string{"help"}, &stdout, &stderr); got != 0 {
+		t.Errorf("status = %d, want 0", got)
+	}
+	if !strings.HasPrefix(stdout.String(), "usage: sagedoc") || !strings.Contains(stdout.String(), "SAGEDOC_PYTHON") {
+		t.Errorf("stdout = %q, want full help", stdout.String())
+	}
+	if stderr.Len() != 0 {
+		t.Errorf("stderr = %q, want empty", stderr.String())
+	}
+}
+
 func TestCLIUsage(t *testing.T) {
 	tests := []struct {
 		name string
 		args []string
 		want int
 	}{
-		{"Help", []string{"help"}, 0},
-		{"Short", []string{"-h"}, 0},
-		{"Long", []string{"--help"}, 0},
-		{"NoArgs", nil, 2},
-		{"VerboseOnly", []string{"-v"}, 2},
+		{"Short", []string{"-h"}, 2},
+		{"Single", []string{"-help"}, 2},
+		{"Long", []string{"--help"}, 2},
+		{"AfterVerbose", []string{"-v", "-h"}, 2},
+		{"NoArgs", nil, 1},
+		{"VerboseOnly", []string{"-v"}, 1},
+		{"EndOfFlags", []string{"--"}, 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -144,12 +159,22 @@ func TestCLIUsage(t *testing.T) {
 			if got, want := cli(t.Context(), tt.args, &stdout, &stderr), tt.want; got != want {
 				t.Errorf("status = %d, want %d", got, want)
 			}
-			if !strings.HasPrefix(stderr.String(), "usage: sagedoc") {
+			if !strings.Contains(stderr.String(), "usage: sagedoc") {
 				t.Errorf("stderr = %q, want usage", stderr.String())
+			}
+			if !strings.Contains(stderr.String(), "Run 'sagedoc help'") {
+				t.Errorf("stderr = %q, want help pointer", stderr.String())
 			}
 			if stdout.Len() != 0 {
 				t.Errorf("stdout = %q, want empty", stdout.String())
 			}
 		})
+	}
+}
+
+func TestUnknownTopic(t *testing.T) {
+	var out, errs bytes.Buffer
+	if code := cli(t.Context(), []string{"help", "me"}, &out, &errs); code != 1 || out.Len() != 0 || !strings.Contains(errs.String(), "unknown help topic") {
+		t.Errorf("help me = %d, %q, %q", code, out.String(), errs.String())
 	}
 }
