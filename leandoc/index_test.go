@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"patel.codes/indexing"
 )
@@ -748,6 +750,66 @@ func TestJump(t *testing.T) {
 		if got, want := next(), (event{born + ".2", "jump", *res.View}); !reflect.DeepEqual(got, want) {
 			t.Errorf("heard %+v, want %+v", got, want)
 		}
+	}
+}
+
+func TestConcurrentBuild(t *testing.T) {
+	root := fixture(t)
+	cache, err := cacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := readLakeEnv(t.Context(), root, cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	project := &corpus{kind: "project", id: shortHash(root), mods: []module{{name: "Demo.Basic"}}}
+
+	// Read the start of the build. The
+	// builder holds the lock until we read
+	// its completion message, even if Lean
+	// finishes first.
+	r, w := io.Pipe()
+	defer r.Close()
+	go func() {
+		ix, err := openCorpus(t.Context(), root, cache, env, project, w)
+		if err == nil {
+			ix.Close()
+		}
+		w.CloseWithError(err)
+	}()
+	log := bufio.NewReader(r)
+	if _, err := log.ReadString('\n'); err != nil {
+		t.Fatal(err)
+	}
+
+	// A different cold index must wait too, and be able to give up without
+	// interrupting the first build.
+	other := &corpus{kind: "toolchain", id: shortHash(env.sysroot), mods: []module{{name: "Init.Prelude"}}}
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	var stderr bytes.Buffer
+	// Break the deadlock if the waiter ignores cancellation.
+	guard := time.AfterFunc(5*time.Second, func() { r.Close() })
+	ix, err := openCorpus(ctx, root, cache, env, other, &stderr)
+	guard.Stop()
+	if ix != nil {
+		ix.Close()
+	}
+	if !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(stderr.String(), "waiting") {
+		t.Errorf("second build: %v, stderr = %q", err, stderr.String())
+	}
+	if _, err := io.Copy(io.Discard, log); err != nil {
+		t.Fatal(err)
+	}
+	stderr.Reset()
+	ix, err = openCorpus(t.Context(), root, cache, env, project, &stderr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ix.Close()
+	if got, err := ix.Lookup("Demo.first"); err != nil || got.Mode != "exact" || stderr.Len() != 0 {
+		t.Fatalf("reopening first index: %v, %v, stderr = %q", got, err, stderr.String())
 	}
 }
 

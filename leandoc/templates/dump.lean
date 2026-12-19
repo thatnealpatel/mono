@@ -6,10 +6,6 @@ docstrings. leandoc runs it with the project's own
 toolchain, through `lake env lean --run`, so the
 records describe the build that is on disk.
 
-The other two arguments split the work: of `shards`
-processes given the same modules, each writes the
-declarations whose name hashes to its own `shard`.
-
 It reads the elaborated environment, never source.
 Proof terms need the private module data, so every
 listed module is imported with `import all`.
@@ -116,10 +112,7 @@ def moduleRecord (env : Environment) (mod : Name) : Option Json := do
     ("valueRefs", .arr #[])]
 
 unsafe def main (args : List String) : IO UInt32 := do
-  let usage := "usage: dump.lean <module-list-file> <shard> <shards>"
-  let [listFile, shard, shards] := args | IO.eprintln usage; return 2
-  let (some shard, some shards) := (shard.toNat?, shards.toNat?) | IO.eprintln usage; return 2
-  if shards == 0 then IO.eprintln usage; return 2
+  let [listFile] := args | IO.eprintln "usage: dump.lean <module-list-file>"; return 2
   let mods := (← IO.FS.lines listFile).filterMap fun l =>
     let l := l.trimAscii
     if l.isEmpty then none else some l.toName
@@ -132,14 +125,13 @@ unsafe def main (args : List String) : IO UInt32 := do
   let ctx : Core.Context := { fileName := "<leandoc>", fileMap := default, maxHeartbeats := 0 }
   let act : MetaM Unit := do
     for (n, ci) in env.constants.toList do
-      if isAux n || n.hash.toNat % shards != shard then continue
+      if isAux n then continue
       let some idx := env.getModuleIdxFor? n | continue
       let mod := env.header.moduleNames[idx.toNat]!
       unless wanted.contains mod do continue
       out.putStrLn (← record mod n ci).compress
   let _ ← act.run'.toIO ctx { env }
   for mod in mods do
-    if mod.hash.toNat % shards != shard then continue
     if let some r := moduleRecord env mod then out.putStrLn r.compress
   out.flush
   return 0

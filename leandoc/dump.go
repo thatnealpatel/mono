@@ -11,10 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"runtime"
-	"strconv"
 	"strings"
-	"sync"
 	"syscall"
 )
 
@@ -43,16 +40,6 @@ type decl struct {
 	ValueRefs []string `json:"valueRefs"`
 }
 
-// With fewer than shardModules to a
-// process, importing costs more than
-// printing.
-const shardModules = 250
-
-type dumpTask struct {
-	mods          []string
-	shard, shards int
-}
-
 // dump calls emit with each declaration of mods, one call at a time.
 func dump(ctx context.Context, root string, mods []string, emit func(decl) error) error {
 	dir, err := os.MkdirTemp("", "leandoc-dump-")
@@ -77,107 +64,20 @@ func dump(ctx context.Context, root string, mods []string, emit func(decl) error
 		}
 		groups[lib] = append(groups[lib], m)
 	}
-	// A dump process holds a few gigabytes
-	// when it imports something the size
-	// of Mathlib, so half the processors
-	// stay idle.
-	jobs := max(1, runtime.NumCPU()/2)
-	var tasks []dumpTask
+	list := filepath.Join(dir, "modules")
 	for _, lib := range order {
-		tasks = append(tasks, shardTasks(groups[lib], jobs)...)
-	}
-
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	var (
-		mu      sync.Mutex // guards tasks, running, first, nextID, and emit
-		cond    = sync.NewCond(&mu)
-		running int
-		first   error
-		nextID  int
-		wg      sync.WaitGroup
-	)
-	fail := func(err error) {
-		if first == nil {
-			first = err
-			cancel()
+		if err := runDump(ctx, root, script, list, groups[lib], emit); err != nil {
+			return err
 		}
 	}
-	for range jobs {
-		wg.Go(func() {
-			for {
-				mu.Lock()
-				for len(tasks) == 0 && running > 0 && first == nil {
-					cond.Wait()
-				}
-				if len(tasks) == 0 || first != nil {
-					mu.Unlock()
-					cond.Broadcast()
-					return
-				}
-				t := tasks[0]
-				tasks = tasks[1:]
-				running++
-				nextID++
-				list := filepath.Join(dir, fmt.Sprintf("modules-%d", nextID))
-				mu.Unlock()
-
-				err := runDump(ctx, root, script, list, t, func(d decl) error {
-					mu.Lock()
-					defer mu.Unlock()
-					if first != nil {
-						return first
-					}
-					return emit(d)
-				})
-
-				mu.Lock()
-				running--
-				var clash *clashError
-				switch {
-				case err == nil:
-				case errors.As(err, &clash) && len(t.mods) > 1:
-					// Even one library can hold modules
-					// that define the same name, such
-					// as two programs. A clash fails
-					// every shard, so only the first
-					// one splits.
-					if t.shard == 0 {
-						half := len(t.mods) / 2
-						tasks = append(tasks, shardTasks(t.mods[:half], jobs)...)
-						tasks = append(tasks, shardTasks(t.mods[half:], jobs)...)
-					}
-				default:
-					fail(err)
-				}
-				mu.Unlock()
-				cond.Broadcast()
-			}
-		})
-	}
-	wg.Wait()
-	return first
+	return nil
 }
 
-func shardTasks(mods []string, jobs int) []dumpTask {
-	shards := min(jobs, 1+len(mods)/shardModules)
-	tasks := make([]dumpTask, shards)
-	for i := range tasks {
-		tasks[i] = dumpTask{mods: mods, shard: i, shards: shards}
-	}
-	return tasks
-}
-
-type clashError struct{ msg string }
-
-func (e *clashError) Error() string { return e.msg }
-
-func runDump(ctx context.Context, root, script, list string, t dumpTask, emit func(decl) error) error {
-	if err := os.WriteFile(list, []byte(strings.Join(t.mods, "\n")+"\n"), 0o644); err != nil {
+func runDump(ctx context.Context, root, script, list string, mods []string, emit func(decl) error) error {
+	if err := os.WriteFile(list, []byte(strings.Join(mods, "\n")+"\n"), 0o644); err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, "lake", "env", "lean", "--run", script, list,
-		strconv.Itoa(t.shard), strconv.Itoa(t.shards))
+	cmd := exec.CommandContext(ctx, "lake", "env", "lean", "--run", script, list)
 	cmd.Dir = root
 	// lake env runs lean as a child, which outlives lake
 	// unless the group is killed.
@@ -228,11 +128,17 @@ func runDump(ctx context.Context, root, script, list string, t dumpTask, emit fu
 		return nil
 	}
 	msg := strings.TrimSpace(stray + stderr.String())
-	if strings.Contains(msg, "environment already contains") {
-		return &clashError{msg}
+	// Even modules of one library can define the same name. Lean fails during
+	// import, before printing any records. Split only then.
+	if len(mods) > 1 && strings.Contains(msg, "environment already contains") {
+		mid := len(mods) / 2
+		if err := runDump(ctx, root, script, list, mods[:mid], emit); err != nil {
+			return err
+		}
+		return runDump(ctx, root, script, list, mods[mid:], emit)
 	}
 	if waitErr == nil {
 		waitErr = errors.New("unexpected output")
 	}
-	return fmt.Errorf("dump %s and %d more modules: %w\n%s", t.mods[0], len(t.mods)-1, waitErr, msg)
+	return fmt.Errorf("dump %s and %d more modules: %w\n%s", mods[0], len(mods)-1, waitErr, msg)
 }

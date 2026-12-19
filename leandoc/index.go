@@ -76,18 +76,35 @@ func openCorpus(ctx context.Context, root, cache string, env *lakeEnv, c *corpus
 		fmt.Fprintf(stderr, "leandoc: discarding %s: %v\n", path, err)
 	}
 
-	// One process builds; the rest wait for it and then find the index
-	// in place.
-	lock, err := os.OpenFile(prefix+".lock", os.O_CREATE|os.O_RDWR, 0o644)
+	// Even unrelated cold indexes compete for the same memory.
+	lock, err := os.OpenFile(filepath.Join(cache, "build.lock"), os.O_CREATE|os.O_RDWR, 0o644)
 	if err != nil {
 		return nil, err
 	}
 	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		return nil, err
-	}
-	if ix, err := indexing.Open(path, LeanTokenizer{}); err == nil {
-		return ix, nil
+	for first := true; ; first = false {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err != nil && err != syscall.EWOULDBLOCK {
+			return nil, err
+		}
+		// Our index may be ready even if another build has the lock.
+		if ix, err := indexing.Open(path, LeanTokenizer{}); err == nil {
+			return ix, nil
+		}
+		if err == nil {
+			break
+		}
+		if first {
+			fmt.Fprintln(stderr, "leandoc: waiting for another index build")
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(200 * time.Millisecond):
+		}
 	}
 
 	if err := buildCorpus(ctx, root, path, env, c, stderr); err != nil {
@@ -100,6 +117,7 @@ func openCorpus(ctx context.Context, root, cache string, env *lakeEnv, c *corpus
 }
 
 func buildCorpus(ctx context.Context, root, path string, env *lakeEnv, c *corpus, stderr io.Writer) error {
+	fmt.Fprintf(stderr, "leandoc: indexing %d %s modules\n", len(c.mods), c.kind)
 	start := time.Now()
 	b, err := indexing.Create(path, LeanTokenizer{})
 	if err != nil {
