@@ -2,20 +2,21 @@ package main
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"fmt"
-	"io"
-	"log"
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
-	"time"
 
-	"golang.org/x/sync/errgroup"
 	"golang.org/x/sys/unix"
 )
+
+//go:embed download.py
+var downloadScript string
 
 // A checkpoint holds the shards open in
 // tailvllm, not in the vLLM workers.
@@ -27,9 +28,7 @@ type checkpoint struct {
 
 func (c *checkpoint) close() {
 	for _, f := range c.shards {
-		if f != nil {
-			f.Close()
-		}
+		f.Close()
 	}
 }
 
@@ -52,7 +51,14 @@ func hubRevision(args []string) string {
 // to the /dev/shm mount.
 func (c *checkpoint) stage(ctx context.Context, dir, repo, revision string) error {
 	const hub = "https://huggingface.co/"
-	resp, err := get(ctx, hub+"api/models/"+repo+"/revision/"+url.PathEscape(revision)+"?blobs=true", 0)
+	req, err := http.NewRequestWithContext(ctx, "GET", hub+"api/models/"+repo+"/revision/"+url.PathEscape(revision), nil)
+	if err != nil {
+		return err
+	}
+	if token := os.Getenv("HF_TOKEN"); token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return err
 	}
@@ -64,7 +70,6 @@ func (c *checkpoint) stage(ctx context.Context, dir, repo, revision string) erro
 		SHA      string
 		Siblings []struct {
 			Name string `json:"rfilename"`
-			Size int64
 		}
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&model); err != nil {
@@ -73,118 +78,33 @@ func (c *checkpoint) stage(ctx context.Context, dir, repo, revision string) erro
 	if model.SHA == "" {
 		return fmt.Errorf("missing revision SHA")
 	}
-	c.shards = make([]*os.File, len(model.Siblings))
-	g, ctx := errgroup.WithContext(ctx)
-	g.SetLimit(8)
-	for i, file := range model.Siblings {
+	cmd := exec.CommandContext(ctx, "python3", "-c", downloadScript, repo, model.SHA, dir)
+	cmd.Env = childEnv(os.Environ())
+	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+	for _, file := range model.Siblings {
 		name := file.Name
 		if strings.Contains(name, "/") {
 			continue
 		}
 		switch filepath.Ext(name) {
-		case ".safetensors", ".json", ".jinja", ".model", ".txt":
+		case ".safetensors":
+			fd, err := unix.MemfdCreate(name, unix.MFD_CLOEXEC)
+			if err != nil {
+				return fmt.Errorf("memfd %s: %w", name, err)
+			}
+			c.shards = append(c.shards, os.NewFile(uintptr(fd), name))
+			if err := os.Symlink(fmt.Sprintf("/proc/%d/fd/%d", os.Getpid(), fd), filepath.Join(dir, name)); err != nil {
+				return err
+			}
+		case ".json", ".jinja", ".model", ".txt":
 		default:
 			continue
 		}
-		g.Go(func() error {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			path := filepath.Join(dir, name)
-			if strings.HasSuffix(name, ".safetensors") {
-				fd, err := unix.MemfdCreate(name, unix.MFD_CLOEXEC)
-				if err != nil {
-					return fmt.Errorf("memfd %s: %w", name, err)
-				}
-				c.shards[i] = os.NewFile(uintptr(fd), name)
-				if err := os.Symlink(fmt.Sprintf("/proc/%d/fd/%d", os.Getpid(), fd), path); err != nil {
-					return err
-				}
-			}
-			out, err := os.Create(path)
-			if err != nil {
-				return err
-			}
-			defer out.Close()
-			address := hub + repo + "/resolve/" + model.SHA + "/" + url.PathEscape(name)
-			if err := download(ctx, out, address, file.Size); err != nil {
-				return fmt.Errorf("%s: %w", name, err)
-			}
-			log.Printf("loaded %s (%d bytes)", name, file.Size)
-			return nil
-		})
+		cmd.Args = append(cmd.Args, name)
 	}
-	return g.Wait()
-}
-
-func get(ctx context.Context, address string, offset int64) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", address, nil)
-	if err != nil {
-		return nil, err
-	}
-	if token := os.Getenv("HF_TOKEN"); token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
-	if offset > 0 {
-		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
-	}
-	return http.DefaultClient.Do(req)
-}
-
-// download resumes interrupted transfers from the same pinned revision.
-func download(ctx context.Context, out *os.File, address string, size int64) error {
-	for attempt := 0; ; attempt++ {
-		offset, err := out.Seek(0, io.SeekCurrent)
-		if err != nil {
-			return err
-		}
-		resp, err := get(ctx, address, offset)
-		if err == nil {
-			err = writeResponse(out, resp, offset, size)
-			resp.Body.Close()
-			if err == nil || (resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != 429) {
-				return err
-			}
-		}
-		if attempt == 3 {
-			return err
-		}
-		log.Printf("retry %s: %v", out.Name(), err)
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-time.After(time.Second << attempt):
-		}
-	}
-}
-
-func writeResponse(out *os.File, resp *http.Response, offset, size int64) error {
-	switch resp.StatusCode {
-	case http.StatusOK:
-		// Restart if the server ignored Range.
-		if offset > 0 {
-			if err := out.Truncate(0); err != nil {
-				return err
-			}
-			if _, err := out.Seek(0, io.SeekStart); err != nil {
-				return err
-			}
-			offset = 0
-		}
-	case http.StatusPartialContent:
-		want := fmt.Sprintf("bytes %d-%d/%d", offset, size-1, size)
-		if got := resp.Header.Get("Content-Range"); got != want {
-			return fmt.Errorf("Content-Range %q, want %q", got, want)
-		}
-	default:
-		return fmt.Errorf("download: %s", resp.Status)
-	}
-	n, err := io.Copy(out, io.LimitReader(resp.Body, size-offset+1))
-	if err != nil {
-		return err
-	}
-	if offset+n != size {
-		return fmt.Errorf("got %d bytes, want %d", offset+n, size)
-	}
-	return nil
+	// Only the downloader inherits the
+	// shards, in argument order starting
+	// at fd 3.
+	cmd.ExtraFiles = c.shards
+	return cmd.Run()
 }

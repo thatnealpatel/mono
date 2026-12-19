@@ -2,8 +2,26 @@
 // It binds the vLLM API to loopback so it is not exposed on the
 // container network interface. Only tsnet listens for remote
 // connections, forwarding tailnet TCP port 8000 to 127.0.0.1:8000.
-// With --memfd OWNER/MODEL, keep the Hub model’s top-level safetensors
-// in anonymous RAM files instead of charging them to the /dev/shm mount.
+//
+// Prefer the default when the checkpoint fits in /dev/shm with room
+// for vLLM's shared memory. vLLM downloads the model directly into
+// its RAM-backed Hub cache. SHM_SIZE optionally checks the free space
+// at startup; it does not resize the mount or reserve memory.
+//
+// Use --memfd OWNER/MODEL when the checkpoint fits in container RAM
+// but not in /dev/shm. On the RunPod A40 we tested, the mount was
+// limited to 25 GB of the container's 50 GB. Staging Qwen3-8B's
+// top-level safetensors in anonymous files reduced /dev/shm usage
+// from about 16 GiB to 16 MiB. The weights still count against the
+// container memory limit. Leave room for metadata and worker IPC
+// on the mount, but do not include the weights in SHM_SIZE.
+//
+// Choose --memfd for capacity, not speed. On four RunPod B300s,
+// vLLM downloaded the 464 GB NVIDIA GLM-5.3 NVFP4 checkpoint to
+// /dev/shm in 80 seconds (5.8 GB/s). Our original HTTP downloader
+// completed 297 GB of shards in 662 seconds before we stopped it.
+// The memfd path now uses Hub Xet transfers for Xet-backed shards;
+// we have not measured its throughput on that checkpoint.
 package main
 
 import (
