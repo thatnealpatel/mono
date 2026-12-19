@@ -137,8 +137,7 @@
 // The project, its packages, and the toolchain each have an index. The
 // first command after a build indexes what changed. A dependency the
 // size of Mathlib takes a few minutes; commands started meanwhile wait
-// for it. Indexes are kept in LEANDOC_CACHE_DIR, by default
-// ~/.cache/leandoc.
+// for it. Indexes live in the user cache, normally ~/.cache/leandoc.
 //
 // # Reference: flags and exit status
 //

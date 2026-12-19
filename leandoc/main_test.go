@@ -175,7 +175,7 @@ func TestCLIDir(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(project, "Proofs"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("LEANDOC_CACHE_DIR", toolchain)
+	t.Setenv("XDG_CACHE_HOME", toolchain)
 
 	tests := []struct {
 		name string

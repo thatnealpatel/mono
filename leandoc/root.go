@@ -24,13 +24,10 @@ func projectRoot() (string, error) {
 }
 
 func cacheDir() (string, error) {
-	dir := os.Getenv("LEANDOC_CACHE_DIR")
-	if dir == "" {
-		base, err := os.UserCacheDir()
-		if err != nil {
-			return "", err
-		}
-		dir = filepath.Join(base, "leandoc")
+	base, err := os.UserCacheDir()
+	if err != nil {
+		return "", err
 	}
+	dir := filepath.Join(base, "leandoc")
 	return dir, os.MkdirAll(dir, 0o755)
 }

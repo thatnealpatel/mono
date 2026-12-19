@@ -41,7 +41,7 @@ func fixture(t *testing.T) string {
 		t.Fatal(err)
 	}
 	lakeBuild(t, root)
-	t.Setenv("LEANDOC_CACHE_DIR", filepath.Join(realTempDir(t), "cache"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(realTempDir(t), "cache"))
 	return root
 }
 
