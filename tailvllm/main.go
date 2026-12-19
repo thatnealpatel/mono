@@ -2,6 +2,8 @@
 // It binds the vLLM API to loopback so it is not exposed on the
 // container network interface. Only tsnet listens for remote
 // connections, forwarding tailnet TCP port 8000 to 127.0.0.1:8000.
+// With --memfd OWNER/MODEL, keep the Hub model’s top-level safetensors
+// in anonymous RAM files instead of charging them to the /dev/shm mount.
 package main
 
 import (
@@ -92,6 +94,26 @@ func run(args []string) int {
 // container shutdown it sends SIGTERM, then kills the
 // child if it does not exit within WaitDelay.
 func runVLLM(ctx context.Context, args []string) int {
+	if len(args) > 0 && args[0] == "--memfd" {
+		if len(args) < 2 || strings.HasPrefix(args[1], "-") {
+			log.Print("--memfd requires a Hugging Face model ID")
+			return 1
+		}
+		dir, err := os.MkdirTemp(hfHome, "model-")
+		if err != nil {
+			log.Print(err)
+			return 1
+		}
+		defer os.RemoveAll(dir)
+		repo := args[1]
+		var weights checkpoint
+		defer weights.close()
+		if err := weights.stage(ctx, dir, repo, hubRevision(args[2:])); err != nil {
+			log.Printf("stage %s: %v", repo, err)
+			return 1
+		}
+		args = append([]string{dir, "--served-model-name", repo}, args[2:]...)
+	}
 	cmd := exec.CommandContext(ctx, "vllm", serveArgs(args)...)
 	cmd.Env = childEnv(os.Environ())
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
