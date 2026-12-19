@@ -134,10 +134,12 @@
 //
 // # Reference: indexing
 //
-// The project, its packages, and the toolchain each have an index. The
-// first command after a build indexes what changed. A dependency the
-// size of Mathlib takes a few minutes; commands started meanwhile wait
-// for it. Indexes live in the user cache, normally ~/.cache/leandoc.
+// Checkouts with the same toolchain and compiled project share a
+// project index. Each dependency library has its own shared index, so
+// a change to the project does not require indexing Mathlib again.
+// The first command after a build indexes what changed. Only one
+// command builds indexes at a time; warm queries do not wait for it.
+// Indexes live in the user cache, normally ~/.cache/leandoc.
 //
 // # Reference: flags and exit status
 //

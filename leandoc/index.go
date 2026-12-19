@@ -20,6 +20,7 @@ import (
 
 type catalog struct {
 	root    string
+	env     *lakeEnv
 	indexes []*indexing.Index // nearest first
 	project *indexing.Index
 }
@@ -37,7 +38,7 @@ func openCatalog(ctx context.Context, root string, stderr io.Writer) (*catalog, 
 	if err != nil {
 		return nil, err
 	}
-	cat := &catalog{root: root}
+	cat := &catalog{root: root, env: env}
 	for _, c := range all {
 		if len(c.mods) == 0 {
 			if c.kind == "project" {
@@ -45,7 +46,7 @@ func openCatalog(ctx context.Context, root string, stderr io.Writer) (*catalog, 
 			}
 			continue
 		}
-		ix, err := openCorpus(ctx, root, cache, env, c, stderr)
+		ix, err := openCorpus(ctx, root, cache, c, stderr)
 		if err != nil {
 			cat.Close()
 			return nil, fmt.Errorf("%s: %w", c.kind, err)
@@ -64,9 +65,8 @@ func (cat *catalog) Close() {
 	}
 }
 
-func openCorpus(ctx context.Context, root, cache string, env *lakeEnv, c *corpus, stderr io.Writer) (*indexing.Index, error) {
-	prefix := filepath.Join(cache, c.kind+"-"+c.id)
-	path := prefix + "-" + c.key() + ".db"
+func openCorpus(ctx context.Context, root, cache string, c *corpus, stderr io.Writer) (*indexing.Index, error) {
+	path := filepath.Join(cache, c.kind+"-"+c.id+"-"+c.key()+".db")
 	ix, err := indexing.Open(path, LeanTokenizer{})
 	if err == nil {
 		return ix, nil
@@ -107,17 +107,18 @@ func openCorpus(ctx context.Context, root, cache string, env *lakeEnv, c *corpus
 		}
 	}
 
-	if err := buildCorpus(ctx, root, path, env, c, stderr); err != nil {
-		return nil, err
-	}
-	if err := removeOthers(path, prefix+"-*.db"); err != nil {
+	if err := buildCorpus(ctx, root, path, c, stderr); err != nil {
 		return nil, err
 	}
 	return indexing.Open(path, LeanTokenizer{})
 }
 
-func buildCorpus(ctx context.Context, root, path string, env *lakeEnv, c *corpus, stderr io.Writer) error {
-	fmt.Fprintf(stderr, "leandoc: indexing %d %s modules\n", len(c.mods), c.kind)
+func buildCorpus(ctx context.Context, root, path string, c *corpus, stderr io.Writer) error {
+	label := c.kind
+	if c.kind == "packages" {
+		label, _, _ = strings.Cut(c.mods[0].name, ".")
+	}
+	fmt.Fprintf(stderr, "leandoc: indexing %d %s modules\n", len(c.mods), label)
 	start := time.Now()
 	b, err := indexing.Create(path, LeanTokenizer{})
 	if err != nil {
@@ -125,11 +126,6 @@ func buildCorpus(ctx context.Context, root, path string, env *lakeEnv, c *corpus
 	}
 	defer b.Abort()
 
-	names := make([]string, len(c.mods))
-	for i, m := range c.mods {
-		names[i] = m.name
-	}
-	files := make(map[string]string)
 	// Lean makes a declaration such as X.eq_def in whichever module
 	// first needs it, so modules that cannot be imported together
 	// can each have made the same one.
@@ -137,32 +133,42 @@ func buildCorpus(ctx context.Context, root, path string, env *lakeEnv, c *corpus
 	var n atomic.Int64
 	stop := spin(stderr, func() string {
 		return fmt.Sprintf("leandoc: indexing %d %s modules: %d declarations in %s",
-			len(c.mods), c.kind, n.Load(), time.Since(start).Round(time.Second))
+			len(c.mods), label, n.Load(), time.Since(start).Round(time.Second))
 	})
-	err = dump(ctx, root, names, func(d decl) error {
+	err = dump(ctx, root, c.mods, func(d decl) error {
 		if d.Source != d.Module {
 			if made[d.Key] {
 				return nil
 			}
 			made[d.Key] = true
 		}
-		file, ok := files[d.Source]
-		if !ok {
-			file = env.sourceOf(root, d.Source)
-			files[d.Source] = file
-		}
 		n.Add(1)
-		return b.Add(d.record(file))
+		return b.Add(d.record())
 	})
-	if err == nil {
-		err = b.Close()
-	}
 	stop()
 	if err != nil {
 		return err
 	}
+	// Lake may have rebuilt a module while
+	// we waited or dumped. Don't publish its
+	// declarations under another checkout's
+	// old key.
+	if c.kind != "toolchain" {
+		for _, m := range c.mods {
+			got, err := moduleHash(m.path)
+			if err != nil {
+				return err
+			}
+			if got != m.hash {
+				return fmt.Errorf("%s changed during indexing; retry after the build", m.name)
+			}
+		}
+	}
+	if err := b.Close(); err != nil {
+		return err
+	}
 	fmt.Fprintf(stderr, "leandoc: indexed %d declarations of %d %s modules in %s\n",
-		n.Load(), len(c.mods), c.kind, time.Since(start).Round(time.Second))
+		n.Load(), len(c.mods), label, time.Since(start).Round(time.Second))
 	return nil
 }
 
@@ -203,13 +209,13 @@ const (
 	edgeValue = "value"
 )
 
-func (d decl) record(file string) indexing.Record {
+func (d decl) record() indexing.Record {
 	r := indexing.Record{
 		Name:      d.Name,
 		Kind:      d.Kind,
 		Signature: d.Statement,
 		Docstring: d.Doc,
-		File:      file,
+		File:      d.Source,
 		Line:      d.Line,
 		EndLine:   d.EndLine,
 	}
@@ -235,6 +241,20 @@ func (d decl) record(file string) indexing.Record {
 	return r
 }
 
+// resolveFiles replaces source module names in the index with
+// paths in this checkout, not the one that built the index.
+func (cat *catalog) resolveFiles(matches []indexing.Match) {
+	files := make(map[string]string)
+	for i, m := range matches {
+		file, ok := files[m.File]
+		if !ok {
+			file = cat.env.sourceOf(cat.root, m.File)
+			files[m.File] = file
+		}
+		matches[i].File = file
+	}
+}
+
 func (cat *catalog) lookup(name string) (*indexing.Envelope, error) {
 	out := &indexing.Envelope{Mode: "miss", Matches: []indexing.Match{}}
 	for _, ix := range cat.indexes {
@@ -250,6 +270,7 @@ func (cat *catalog) lookup(name string) (*indexing.Envelope, error) {
 		}
 	}
 	if len(out.Matches) > 0 {
+		cat.resolveFiles(out.Matches)
 		out.Mode = "exact"
 		out.Candidates = nil
 	}
@@ -289,10 +310,18 @@ func (cat *catalog) resolve(symbol string) (key string, candidates []string, err
 // search ranks the declarations of every index together, or of the
 // project alone.
 func (cat *catalog) search(query string, n int, project bool) (*indexing.Envelope, error) {
+	indexes := cat.indexes
 	if project {
-		return indexing.Search(query, n, cat.project)
+		indexes = nil
+		if cat.project != nil {
+			indexes = []*indexing.Index{cat.project}
+		}
 	}
-	return indexing.Search(query, n, cat.indexes...)
+	out, err := indexing.Search(query, n, indexes...)
+	if err == nil {
+		cat.resolveFiles(out.Matches)
+	}
+	return out, err
 }
 
 func (cat *catalog) edges(key string) ([]indexing.Edge, error) {

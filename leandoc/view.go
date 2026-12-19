@@ -444,6 +444,7 @@ func (cat *catalog) find(key string) (indexing.Match, error) {
 		// Lookup matches names as well as keys.
 		for _, m := range env.Matches {
 			if nodeOf(m).Key == key {
+				m.File = cat.env.sourceOf(cat.root, m.File)
 				return m, nil
 			}
 		}

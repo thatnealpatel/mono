@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -110,6 +111,7 @@ func shortHash(s string) string {
 }
 
 type module struct {
+	path string // compiled .olean
 	name string // dotted, as in an import
 	hash string // changes when the build does
 }
@@ -131,35 +133,59 @@ func modulesIn(lib string) ([]module, error) {
 		if err != nil {
 			return err
 		}
-		// Lake writes the hash of each
-		// artifact beside it. Proofs and
-		// source positions are in parts that
-		// change apart from the .olean. A
-		// toolchain ships without hashes, but
-		// is never rebuilt in place.
-		var hash []byte
-		for _, part := range []string{"", ".server", ".private"} {
-			h, err := os.ReadFile(path + part + ".hash")
-			if err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return err
-			}
-			hash = append(hash, h...)
-		}
-		if len(hash) == 0 {
-			info, err := d.Info()
-			if err != nil {
-				return err
-			}
-			hash = fmt.Appendf(nil, "%d@%d", info.Size(), info.ModTime().UnixNano())
+		hash, err := moduleHash(path)
+		if err != nil {
+			return err
 		}
 		mods = append(mods, module{
+			path: path,
 			name: strings.ReplaceAll(rel, string(filepath.Separator), "."),
-			hash: string(bytes.TrimSpace(hash)),
+			hash: hash,
 		})
 		return nil
 	})
 	sort.Slice(mods, func(i, j int) bool { return mods[i].name < mods[j].name })
 	return mods, err
+}
+
+// moduleHash identifies the compiled
+// declaration, its proof, and its source
+// positions. A restored hash may lack
+// leading zeroes.
+func moduleHash(path string) (string, error) {
+	var hash string
+	for _, part := range []string{"", ".server", ".private"} {
+		h, err := os.ReadFile(path + part + ".hash")
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
+		if len(h) != 0 {
+			hash += part + ":" + strings.TrimLeft(strings.TrimSpace(string(h)), "0") + ";"
+		}
+	}
+	if hash == "" {
+		// Toolchains ship without hashes.
+		// Don't share a timestamp match across
+		// checkouts.
+		info, err := os.Stat(path)
+		if err != nil {
+			return "", err
+		}
+		return fmt.Sprintf("%s:%d@%d", path, info.Size(), info.ModTime().UnixNano()), nil
+	}
+	// A generated declaration can take its lines from an import even when
+	// this module's own output is unchanged.
+	data, err := os.ReadFile(strings.TrimSuffix(path, ".olean") + ".trace")
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	var trace struct {
+		DepHash string `json:"depHash"`
+	}
+	if json.Unmarshal(data, &trace) == nil {
+		hash += trace.DepHash
+	}
+	return hash, nil
 }
 
 // A corpus is the set of modules that share one index.
@@ -178,12 +204,32 @@ func (c *corpus) key() string {
 	return hex.EncodeToString(h.Sum(nil))[:16]
 }
 
+// libraries groups modules by their first
+// import component in search path order.
+// Two libraries can define the same name,
+// so dump imports them apart.
+func libraries(mods []module) [][]module {
+	var groups [][]module
+	index := make(map[string]int)
+	for _, m := range mods {
+		name, _, _ := strings.Cut(m.name, ".")
+		i, ok := index[name]
+		if !ok {
+			i = len(groups)
+			index[name] = i
+			groups = append(groups, nil)
+		}
+		groups[i] = append(groups[i], m)
+	}
+	return groups
+}
+
 // corpora returns the corpora in the order lookups prefer
 // them: nearest first.
 func corpora(root string, env *lakeEnv) ([]*corpus, error) {
-	project := &corpus{kind: "project", id: shortHash(root)}
-	packages := &corpus{kind: "packages", id: shortHash(root)}
 	toolchain := &corpus{kind: "toolchain", id: shortHash(env.sysroot)}
+	project := &corpus{kind: "project", id: toolchain.id}
+	packages := &corpus{}
 	seen := make(map[string]bool)
 	for _, lib := range env.libs {
 		mods, err := modulesIn(lib)
@@ -207,7 +253,13 @@ func corpora(root string, env *lakeEnv) ([]*corpus, error) {
 			}
 		}
 	}
-	return []*corpus{project, packages, toolchain}, nil
+	// Building mk_all alongside Mathlib must
+	// not invalidate Mathlib.
+	all := []*corpus{project}
+	for _, mods := range libraries(packages.mods) {
+		all = append(all, &corpus{kind: "packages", id: toolchain.id, mods: mods})
+	}
+	return append(all, toolchain), nil
 }
 
 func within(dir, path string) bool {

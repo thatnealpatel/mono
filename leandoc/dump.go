@@ -23,7 +23,7 @@ var dumpSource []byte
 // made from its output, or the terms
 // LeanTokenizer makes of them change
 // meaning.
-const dumpVersion = 5
+const dumpVersion = 6
 
 type decl struct {
 	Name      string   `json:"name"`
@@ -41,7 +41,7 @@ type decl struct {
 }
 
 // dump calls emit with each declaration of mods, one call at a time.
-func dump(ctx context.Context, root string, mods []string, emit func(decl) error) error {
+func dump(ctx context.Context, root string, mods []module, emit func(decl) error) error {
 	dir, err := os.MkdirTemp("", "leandoc-dump-")
 	if err != nil {
 		return err
@@ -52,21 +52,13 @@ func dump(ctx context.Context, root string, mods []string, emit func(decl) error
 		return err
 	}
 
-	// Two libraries may define the same
-	// name, so only modules of one import
-	// together.
-	groups := make(map[string][]string)
-	var order []string
-	for _, m := range mods {
-		lib, _, _ := strings.Cut(m, ".")
-		if groups[lib] == nil {
-			order = append(order, lib)
-		}
-		groups[lib] = append(groups[lib], m)
-	}
 	list := filepath.Join(dir, "modules")
-	for _, lib := range order {
-		if err := runDump(ctx, root, script, list, groups[lib], emit); err != nil {
+	for _, lib := range libraries(mods) {
+		names := make([]string, len(lib))
+		for i, m := range lib {
+			names[i] = m.name
+		}
+		if err := runDump(ctx, root, script, list, names, emit); err != nil {
 			return err
 		}
 	}

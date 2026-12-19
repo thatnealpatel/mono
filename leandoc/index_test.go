@@ -82,7 +82,7 @@ func openFixture(t *testing.T, root string, toolchain ...string) *catalog {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cat := &catalog{root: root}
+	cat := &catalog{root: root, env: env}
 	t.Cleanup(cat.Close)
 	for _, c := range all {
 		switch c.kind {
@@ -97,7 +97,7 @@ func openFixture(t *testing.T, root string, toolchain ...string) *catalog {
 		if len(c.mods) == 0 {
 			continue
 		}
-		ix, err := openCorpus(t.Context(), root, cache, env, c, io.Discard)
+		ix, err := openCorpus(t.Context(), root, cache, c, io.Discard)
 		if err != nil {
 			t.Fatalf("%s: %v", c.kind, err)
 		}
@@ -763,7 +763,12 @@ func TestConcurrentBuild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	project := &corpus{kind: "project", id: shortHash(root), mods: []module{{name: "Demo.Basic"}}}
+	all, err := corpora(root, env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	project := all[0]
+	project.mods = slices.DeleteFunc(project.mods, func(m module) bool { return m.name != "Demo.Basic" })
 
 	// Read the start of the build. The
 	// builder holds the lock until we read
@@ -772,7 +777,7 @@ func TestConcurrentBuild(t *testing.T) {
 	r, w := io.Pipe()
 	defer r.Close()
 	go func() {
-		ix, err := openCorpus(t.Context(), root, cache, env, project, w)
+		ix, err := openCorpus(t.Context(), root, cache, project, w)
 		if err == nil {
 			ix.Close()
 		}
@@ -791,7 +796,7 @@ func TestConcurrentBuild(t *testing.T) {
 	var stderr bytes.Buffer
 	// Break the deadlock if the waiter ignores cancellation.
 	guard := time.AfterFunc(5*time.Second, func() { r.Close() })
-	ix, err := openCorpus(ctx, root, cache, env, other, &stderr)
+	ix, err := openCorpus(ctx, root, cache, other, &stderr)
 	guard.Stop()
 	if ix != nil {
 		ix.Close()
@@ -803,7 +808,7 @@ func TestConcurrentBuild(t *testing.T) {
 		t.Fatal(err)
 	}
 	stderr.Reset()
-	ix, err = openCorpus(t.Context(), root, cache, env, project, &stderr)
+	ix, err = openCorpus(t.Context(), root, cache, project, &stderr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -813,8 +818,87 @@ func TestConcurrentBuild(t *testing.T) {
 	}
 }
 
+func TestLibraryReuse(t *testing.T) {
+	// Model two independently restored Lake
+	// builds. Log every import so that a
+	// correct answer from a redundant build
+	// still fails the test.
+	dir := realTempDir(t)
+	t.Setenv("XDG_CACHE_HOME", dir)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	write := func(path, data string) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(data), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(filepath.Join(dir, "lake"), `#!/bin/sh
+set -eu
+if [ "$2" = printenv ]; then
+  printf '%s\n' "$PWD/.lake/packages/lib" "$PWD/src-${PWD##*/}" "${PWD%/*}/lean"
+  exit
+fi
+cat "$5" >> ../imports
+if [ -f rebuild ]; then echo 99 > .lake/packages/lib/Demo.olean.hash; fi
+if grep -qx Demo "$5"; then
+  echo '{"name":"Demo.n","kind":"def","module":"Demo","source":"Demo","line":1,"endLine":1}'
+fi
+`)
+	checkout := func(name, hash string) string {
+		root := filepath.Join(dir, name)
+		lib := filepath.Join(root, ".lake/packages/lib")
+		write(filepath.Join(lib, "Demo.olean"), "")
+		write(filepath.Join(lib, "Demo.olean.hash"), hash)
+		write(filepath.Join(root, "src-"+name, "Demo.lean"), name)
+		return root
+	}
+	a, b := checkout("a", "000a"), checkout("b", "a")
+	write(filepath.Join(a, ".lake/packages/lib/mk_all.olean"), "")
+	check := func(root, imports string) {
+		t.Helper()
+		cat, err := openCatalog(t.Context(), root, io.Discard)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer cat.Close()
+		m := exact(t, cat, "Demo.n")
+		name := filepath.Base(root)
+		if m.File != "src-"+name+"/Demo.lean" || m.Body != name {
+			t.Fatalf("%s: got %+v", root, m)
+		}
+		data, err := os.ReadFile(filepath.Join(dir, "imports"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(data) != imports {
+			t.Fatalf("imports = %q, want %q", data, imports)
+		}
+		write(filepath.Join(dir, "imports"), "")
+	}
+	check(a, "Demo\nmk_all\n")
+	check(b, "")
+	write(filepath.Join(b, ".lake/packages/lib/Demo.olean.server.hash"), "ab")
+	check(b, "Demo\n")
+	write(filepath.Join(b, ".lake/packages/lib/Demo.trace"), `{"depHash":"cd"}`)
+	check(b, "Demo\n")
+	check(a, "")
+
+	// An artifact changed between key
+	// selection and publication.
+	c := checkout("c", "42")
+	write(filepath.Join(c, "rebuild"), "")
+	if _, err := openCatalog(t.Context(), c, io.Discard); err == nil || !strings.Contains(err.Error(), "changed during indexing") {
+		t.Fatalf("concurrent rebuild: %v", err)
+	}
+	check(checkout("d", "42"), "Demo\nDemo\n")
+}
+
 func TestRebuild(t *testing.T) {
 	root := fixture(t)
+	peer := fixture(t)
 	cache, err := cacheDir()
 	if err != nil {
 		t.Fatal(err)
@@ -838,7 +922,12 @@ func TestRebuild(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	openFixture(t, root).Close()
+	// Lake restored or rebuilt the same
+	// project in another checkout.
+	openFixture(t, peer).Close()
+	if got := indexes(); !slices.Equal(got, first) {
+		t.Fatalf("second checkout has indexes %v, want %v", got, first)
+	}
 	if again, err := os.Stat(first[0]); err != nil || !again.ModTime().Equal(built.ModTime()) {
 		t.Errorf("index was rebuilt for an unchanged build: %v, %v", again, err)
 	}
@@ -866,10 +955,14 @@ func TestRebuild(t *testing.T) {
 	if got := exact(t, cat, "Demo.added"); got.Line != 13 {
 		t.Errorf("Demo.added = %+v, want line 13", got)
 	}
-	if second := indexes(); len(second) != 1 || second[0] == first[0] {
-		t.Errorf("indexes = %v, want one that replaced %v", second, first)
+	if second := indexes(); len(second) != 2 || !slices.Contains(second, first[0]) {
+		t.Errorf("indexes = %v, want a new index alongside %v", second, first)
 	}
 	cat.Close()
+
+	if got := lookup(t, openFixture(t, peer), "Demo.added"); got.Mode != "miss" {
+		t.Fatalf("other checkout sees local change: %+v", got)
+	}
 
 	// Moving a module's lines changes only its server hash.
 	data, err := os.ReadFile(src)
