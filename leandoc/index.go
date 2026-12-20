@@ -25,7 +25,7 @@ type catalog struct {
 	project *indexing.Index
 }
 
-func openCatalog(ctx context.Context, root string, stderr io.Writer) (*catalog, error) {
+func openCatalog(ctx context.Context, root string, projectOnly bool, stderr io.Writer) (*catalog, error) {
 	cache, err := cacheDir()
 	if err != nil {
 		return nil, err
@@ -34,7 +34,7 @@ func openCatalog(ctx context.Context, root string, stderr io.Writer) (*catalog, 
 	if err != nil {
 		return nil, err
 	}
-	all, err := corpora(root, env)
+	all, err := corpora(root, env, projectOnly)
 	if err != nil {
 		return nil, err
 	}
@@ -310,19 +310,9 @@ func (cat *catalog) resolve(symbol string) (key string, candidates []string, err
 	return "", append(candidates, env.Candidates...), nil
 }
 
-// search returns the n best matches across every index, or all if n is
-// negative.
-// search ranks the declarations of every index together, or of the
-// project alone.
-func (cat *catalog) search(query string, n int, project bool) (*indexing.Envelope, error) {
-	indexes := cat.indexes
-	if project {
-		indexes = nil
-		if cat.project != nil {
-			indexes = []*indexing.Index{cat.project}
-		}
-	}
-	out, err := indexing.Search(query, n, indexes...)
+// search ranks the declarations of all open indexes together.
+func (cat *catalog) search(query string, n int) (*indexing.Envelope, error) {
+	out, err := indexing.Search(query, n, cat.indexes...)
 	if err == nil {
 		cat.resolveFiles(out.Matches)
 	}

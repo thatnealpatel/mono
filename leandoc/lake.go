@@ -169,14 +169,9 @@ func modulesIn(lib string) ([]module, error) {
 		if err != nil {
 			return err
 		}
-		hash, err := moduleHash(path)
-		if err != nil {
-			return err
-		}
 		mods = append(mods, module{
 			path: path,
 			name: strings.ReplaceAll(rel, string(filepath.Separator), "."),
-			hash: hash,
 		})
 		return nil
 	})
@@ -262,7 +257,7 @@ func libraries(mods []module) [][]module {
 
 // corpora returns the corpora in the order lookups prefer
 // them: nearest first.
-func corpora(root string, env *lakeEnv) ([]*corpus, error) {
+func corpora(root string, env *lakeEnv, projectOnly bool) ([]*corpus, error) {
 	toolchain := &corpus{kind: "toolchain", id: shortHash(env.sysroot)}
 	project := &corpus{kind: "project", id: toolchain.id}
 	packages := &corpus{}
@@ -283,11 +278,22 @@ func corpora(root string, env *lakeEnv) ([]*corpus, error) {
 			// The first library on the path is
 			// the one an import of the name
 			// would load.
-			if !seen[m.name] {
-				seen[m.name] = true
-				c.mods = append(c.mods, m)
+			if seen[m.name] {
+				continue
 			}
+			seen[m.name] = true
+			if projectOnly && c != project {
+				continue
+			}
+			m.hash, err = moduleHash(m.path)
+			if err != nil {
+				return nil, err
+			}
+			c.mods = append(c.mods, m)
 		}
+	}
+	if projectOnly {
+		return []*corpus{project}, nil
 	}
 	// Building mk_all alongside Mathlib must
 	// not invalidate Mathlib.

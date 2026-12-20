@@ -78,7 +78,7 @@ func openFixture(t *testing.T, root string, toolchain ...string) *catalog {
 	if err != nil {
 		t.Fatal(err)
 	}
-	all, err := corpora(root, env)
+	all, err := corpora(root, env, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,12 +127,7 @@ func envelope(t *testing.T, write func(w io.Writer) error) indexing.Envelope {
 
 func query(t *testing.T, cat *catalog, q string) indexing.Envelope {
 	t.Helper()
-	return envelope(t, func(w io.Writer) error { return writeQuery(w, cat, q, false) })
-}
-
-func queryProject(t *testing.T, cat *catalog, q string) indexing.Envelope {
-	t.Helper()
-	return envelope(t, func(w io.Writer) error { return writeQuery(w, cat, q, true) })
+	return envelope(t, func(w io.Writer) error { return writeQuery(w, cat, q) })
 }
 
 func lookup(t *testing.T, cat *catalog, name string) indexing.Envelope {
@@ -333,7 +328,21 @@ func TestQueryRanksIndexesTogether(t *testing.T) {
 		t.Errorf("top = %s in %s, want Demo.zero_add' of the project", top.Name, top.File)
 	}
 
-	only := queryProject(t, cat, "demo add zero")
+	// Only the project index is warm for
+	// this query. Opening the complete
+	// toolchain instead of the fixture
+	// subset would require another dump.
+	t.Chdir(t.TempDir())
+	var stderr bytes.Buffer
+	only := envelope(t, func(w io.Writer) error {
+		if cli(t.Context(), []string{"-C", cat.root, "query", "-project", "demo add zero"}, w, &stderr) != 0 {
+			t.Fatal(stderr.String())
+		}
+		return nil
+	})
+	if stderr.Len() != 0 {
+		t.Errorf("warm project query: %s", stderr.String())
+	}
 	if i := slices.IndexFunc(only.Matches, func(m indexing.Match) bool { return !project(m) }); i >= 0 {
 		t.Errorf("query -project has %s in %s", only.Matches[i].Name, only.Matches[i].File)
 	}
@@ -763,7 +772,7 @@ func TestConcurrentBuild(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	all, err := corpora(root, env)
+	all, err := corpora(root, env, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -859,7 +868,7 @@ fi
 	write(filepath.Join(a, ".lake/packages/lib/mk_all.olean"), "")
 	check := func(root, imports string) {
 		t.Helper()
-		cat, err := openCatalog(t.Context(), root, io.Discard)
+		cat, err := openCatalog(t.Context(), root, false, io.Discard)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -890,7 +899,7 @@ fi
 	// selection and publication.
 	c := checkout("c", "42")
 	write(filepath.Join(c, "rebuild"), "")
-	if _, err := openCatalog(t.Context(), c, io.Discard); err == nil || !strings.Contains(err.Error(), "changed during indexing") {
+	if _, err := openCatalog(t.Context(), c, false, io.Discard); err == nil || !strings.Contains(err.Error(), "changed during indexing") {
 		t.Fatalf("concurrent rebuild: %v", err)
 	}
 	check(checkout("d", "42"), "Demo\nDemo\n")

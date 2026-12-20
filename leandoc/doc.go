@@ -39,7 +39,8 @@
 // The project, its dependencies, and the toolchain are ranked together,
 // as one corpus: a word counts by how rare it is in all of them. A
 // declaration whose name or key is QUERY is first. With -project the
-// matches are those of the project alone:
+// matches are those of the project alone. This does not build indexes
+// for dependencies or the toolchain:
 //
 //	leandoc query -project strip trace
 //

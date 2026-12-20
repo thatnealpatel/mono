@@ -48,6 +48,7 @@ func cli(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	var answer func(cat *catalog) error
+	var projectOnly bool
 	switch command {
 	case "help":
 		return helpCommand(args[1:], stdout, stderr)
@@ -65,8 +66,9 @@ func cli(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		if len(words) == 0 {
 			return invalid(stderr, command, "no query")
 		}
+		projectOnly = project
 		answer = func(cat *catalog) error {
-			return writeQuery(stdout, cat, strings.Join(words, " "), project)
+			return writeQuery(stdout, cat, strings.Join(words, " "))
 		}
 	case "decl":
 		if len(args) != 2 {
@@ -93,7 +95,7 @@ func cli(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "leandoc: %v\n", err)
 		return 1
 	}
-	cat, err := openCatalog(ctx, root, stderr)
+	cat, err := openCatalog(ctx, root, projectOnly, stderr)
 	if err != nil {
 		fmt.Fprintf(stderr, "leandoc: index: %v\n", err)
 		return 1
@@ -212,8 +214,8 @@ func queryWords(args []string) (words []string, project bool, err error) {
 
 // The matches are in order, best first, and the order is the answer:
 // a score says nothing more to a caller.
-func writeQuery(w io.Writer, cat *catalog, query string, project bool) error {
-	env, err := cat.search(query, -1, project)
+func writeQuery(w io.Writer, cat *catalog, query string) error {
+	env, err := cat.search(query, -1)
 	if err != nil {
 		return err
 	}
