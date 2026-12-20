@@ -123,14 +123,31 @@ unsafe def main (args : List String) : IO UInt32 := do
   let wanted : NameSet := mods.foldl (·.insert ·) {}
   let out ← IO.getStdout
   let ctx : Core.Context := { fileName := "<leandoc>", fileMap := default, maxHeartbeats := 0 }
-  let act : MetaM Unit := do
-    for (n, ci) in env.constants.toList do
-      if isAux n then continue
-      let some idx := env.getModuleIdxFor? n | continue
-      let mod := env.header.moduleNames[idx.toNat]!
-      unless wanted.contains mod do continue
-      out.putStrLn (← record mod n ci).compress
-  let _ ← act.run'.toIO ctx { env }
+  -- Share the imported environment, but give each batch its own
+  -- pretty-printer state. Drain in input order and bound the number
+  -- of batches whose JSON can accumulate behind a slow declaration.
+  let chunk (xs : Array (Name × Name × ConstantInfo)) : IO (Array String) := do
+    let act := xs.mapM fun (mod, n, ci) => do
+      return (← record mod n ci).compress
+    return (← act.run'.toIO ctx { env }).1
+  let mut tasks := #[]
+  let mut batch := #[]
+  for (n, ci) in env.constants.toList do
+    if isAux n then continue
+    let some idx := env.getModuleIdxFor? n | continue
+    let mod := env.header.moduleNames[idx.toNat]!
+    unless wanted.contains mod do continue
+    batch := batch.push (mod, n, ci)
+    if batch.size == 64 then
+      tasks := tasks.push (← IO.asTask (chunk batch))
+      batch := #[]
+      if tasks.size == 32 then
+        for task in tasks do
+          for line in ← IO.ofExcept task.get do out.putStrLn line
+        tasks := #[]
+  tasks := tasks.push (← IO.asTask (chunk batch))
+  for task in tasks do
+    for line in ← IO.ofExcept task.get do out.putStrLn line
   for mod in mods do
     if let some r := moduleRecord env mod then out.putStrLn r.compress
   out.flush
