@@ -246,3 +246,38 @@ func TestQueryWords(t *testing.T) {
 		}
 	}
 }
+
+func TestUnbuiltCheckout(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+	t.Setenv("PATH", root)
+	for name, data := range map[string]string{
+		"lean-toolchain":     "leanprover/lean4:v4.37.0\n",
+		"lake-manifest.json": `{"packagesDir":".lake/packages","packages":[{"type":"git","name":"mathlib"}]}`,
+		"lake": `#!/bin/sh
+: > invoked
+printf '%s\n' "$PWD/.lake/build/lib/lean" "$PWD" "$PWD/lean"
+`,
+	} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(data), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Chdir(root)
+	check := func(msg string) {
+		t.Helper()
+		var out, errs bytes.Buffer
+		status := cli(t.Context(), []string{"decl", "Demo.n"}, &out, &errs)
+		if status != 1 || out.Len() != 0 || !strings.Contains(errs.String(), msg) || !strings.Contains(errs.String(), "-C") {
+			t.Fatalf("exit %d, stdout = %q, stderr = %q", status, out.String(), errs.String())
+		}
+	}
+	check("mathlib")
+	if _, err := os.Stat("invoked"); !os.IsNotExist(err) {
+		t.Fatal("ran Lake with an absent git dependency")
+	}
+	if err := os.MkdirAll(".lake/packages/mathlib", 0755); err != nil {
+		t.Fatal(err)
+	}
+	check("no built modules")
+}

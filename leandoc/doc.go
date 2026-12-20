@@ -13,6 +13,13 @@
 // the nearest directory, going up, with a lean-toolchain. Only view
 // starts a server; the rest read the index and exit.
 //
+// To read an existing build from a fresh workspace, select it explicitly:
+//
+//	leandoc -C /path/to/built/project decl Nat.add_comm
+//
+// Relative file names refer to that project root. The workspace's own
+// changes are visible only after building and querying the workspace.
+//
 // Answers come from the compiled modules, not the sources. Only what
 // lake build has built is found. A reference is a name in the term Lean
 // elaborated, so it includes what tactics, notation, and instances put

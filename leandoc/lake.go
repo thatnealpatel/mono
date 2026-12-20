@@ -31,6 +31,37 @@ var lakeConfig = []string{
 	"lakefile.lean",
 }
 
+// checkPackages rejects a fresh checkout before
+// lake env can clone the dependencies that another
+// checkout already built.
+func checkPackages(root string, data []byte) error {
+	var manifest struct {
+		PackagesDir string
+		Packages    []struct{ Name, Type string }
+	}
+	if err := json.Unmarshal(data, &manifest); err != nil {
+		return fmt.Errorf("lake-manifest.json: %w", err)
+	}
+	dir := manifest.PackagesDir
+	if dir == "" {
+		dir = ".lake/packages"
+	}
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(root, dir)
+	}
+	for _, pkg := range manifest.Packages {
+		if pkg.Type != "git" {
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(dir, pkg.Name)); errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("%s is missing %s; build here or use -C to select a built checkout", root, pkg.Name)
+		} else if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // Lake takes most of a second to answer, so readLakeEnv saves the answer in
 // cache until the configuration changes.
 func readLakeEnv(ctx context.Context, root, cache string) (*lakeEnv, error) {
@@ -39,6 +70,11 @@ func readLakeEnv(ctx context.Context, root, cache string) (*lakeEnv, error) {
 		data, err := os.ReadFile(filepath.Join(root, name))
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return nil, err
+		}
+		if name == "lake-manifest.json" && err == nil {
+			if err := checkPackages(root, data); err != nil {
+				return nil, err
+			}
 		}
 		fmt.Fprintf(h, "%s %d\n%s\n", name, len(data), data)
 	}

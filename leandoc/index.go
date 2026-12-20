@@ -38,6 +38,11 @@ func openCatalog(ctx context.Context, root string, stderr io.Writer) (*catalog, 
 	if err != nil {
 		return nil, err
 	}
+	if !slices.ContainsFunc(all, func(c *corpus) bool {
+		return c.kind != "toolchain" && len(c.mods) != 0
+	}) {
+		return nil, fmt.Errorf("no built modules in %s; run `lake build` or use -C to select a built checkout", root)
+	}
 	cat := &catalog{root: root, env: env}
 	for _, c := range all {
 		if len(c.mods) == 0 {
