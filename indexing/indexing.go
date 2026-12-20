@@ -5,13 +5,13 @@ package indexing
 import (
 	"cmp"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
 	"net/url"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 
 	_ "modernc.org/sqlite"
@@ -51,6 +51,15 @@ type Record struct {
 
 	// Unresolved reports that Edges may be incomplete.
 	Unresolved bool
+
+	// Shared marks a generated declaration
+	// that other artifacts of a Store may
+	// also have. Of the Shared records with
+	// one Key, an Index that Store.Select
+	// returns has those of the first
+	// selected artifact that has any. Create
+	// ignores it.
+	Shared bool
 }
 
 // Edge is a reference to the declaration
@@ -137,6 +146,7 @@ type Builder struct {
 	edge *sql.Stmt
 	tok  Tokenizer
 	done bool
+	last int64 // id of the last declaration added
 
 	targets map[string]int64
 	kinds   map[string]int64
@@ -174,18 +184,54 @@ func Create(path string, tok Tokenizer) (*Builder, error) {
 	if err != nil {
 		return nil, b.fail(err)
 	}
-	b.decl, err = b.tx.Prepare(`insert into decls(name, qualname, kind, signature, docstring, file, line, end_line, key, unresolved, final)
-		values(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-	if err == nil {
-		b.fts, err = b.tx.Prepare(`insert into fts(rowid, name, signature, docstring, examples) values(?, ?, ?, ?, ?)`)
-	}
-	if err == nil {
-		b.edge, err = b.tx.Prepare(`insert or ignore into edges(src, kind, dst) values(?, ?, ?)`)
-	}
+	b.decl, b.fts, b.edge, err = prepare(b.tx)
 	if err != nil {
 		return nil, b.fail(err)
 	}
 	return b, nil
+}
+
+// prepare prepares in tx the statements that insert uses.
+func prepare(tx *sql.Tx) (decl, fts, edge *sql.Stmt, err error) {
+	decl, err = tx.Prepare(`insert into decls(id, name, qualname, kind, signature, docstring, file, line, end_line, key, unresolved, final)
+		values(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+	if err == nil {
+		fts, err = tx.Prepare(`insert into fts(rowid, name, signature, docstring, examples) values(?, ?, ?, ?, ?)`)
+	}
+	if err == nil {
+		edge, err = tx.Prepare(`insert or ignore into edges(src, kind, dst) values(?, ?, ?)`)
+	}
+	return decl, fts, edge, err
+}
+
+// insert adds r as the declaration id with the statements that prepare makes.
+// number numbers an edge kind (if kind) or target.
+func insert(decl, fts, edge *sql.Stmt, tok Tokenizer, id int64, r Record, number func(kind bool, s string) (int64, error)) error {
+	if _, err := decl.Exec(id, r.Name, r.Qualname, r.Kind, r.Signature, r.Docstring, r.File, r.Line, r.EndLine, r.key(), r.Unresolved, final(r.Name)); err != nil {
+		return err
+	}
+	if _, err := fts.Exec(id, shadow(tok, r.Name), shadow(tok, r.Signature), r.Docstring, r.Examples); err != nil {
+		return err
+	}
+	for _, e := range r.Edges {
+		kind, err := number(true, e.Kind)
+		if err != nil {
+			return err
+		}
+		dst, err := number(false, e.To)
+		if err != nil {
+			return err
+		}
+		if _, err := edge.Exec(id, kind, dst); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// key returns the Key of r, or its Name if it has none.
+func (r Record) key() string {
+	return cmp.Or(r.Key, r.Name)
 }
 
 // Add indexes one declaration and its edges.
@@ -193,34 +239,16 @@ func (b *Builder) Add(r Record) error {
 	if b.done || b.decl == nil || b.fts == nil {
 		return errBuilderClosed
 	}
-	key := r.Key
-	if key == "" {
-		key = r.Name
-	}
-	res, err := b.decl.Exec(r.Name, r.Qualname, r.Kind, r.Signature, r.Docstring, r.File, r.Line, r.EndLine, key, r.Unresolved, final(r.Name))
+	err := insert(b.decl, b.fts, b.edge, b.tok, b.last+1, r, func(kind bool, s string) (int64, error) {
+		if kind {
+			return b.number(b.kinds, "insert into edge_kinds(id, name) values(?, ?)", s)
+		}
+		return b.number(b.targets, "insert into targets(id, key) values(?, ?)", s)
+	})
 	if err != nil {
 		return err
 	}
-	id, err := res.LastInsertId()
-	if err != nil {
-		return err
-	}
-	if _, err := b.fts.Exec(id, b.shadow(r.Name), b.shadow(r.Signature), r.Docstring, r.Examples); err != nil {
-		return err
-	}
-	for _, e := range r.Edges {
-		kind, err := b.number(b.kinds, "insert into edge_kinds(id, name) values(?, ?)", e.Kind)
-		if err != nil {
-			return err
-		}
-		dst, err := b.number(b.targets, "insert into targets(id, key) values(?, ?)", e.To)
-		if err != nil {
-			return err
-		}
-		if _, err := b.edge.Exec(id, kind, dst); err != nil {
-			return err
-		}
-	}
+	b.last++
 	return nil
 }
 
@@ -324,8 +352,10 @@ func (b *Builder) Close() error {
 	return nil
 }
 
-func (b *Builder) shadow(text string) string {
-	return strings.Join(b.tok.Tokenize(text), " ")
+// shadow returns the terms of text as tok splits
+// them, separated by spaces.
+func shadow(tok Tokenizer, text string) string {
+	return strings.Join(tok.Tokenize(text), " ")
 }
 
 func final(name string) string {
@@ -337,8 +367,9 @@ func final(name string) string {
 
 // Index is an open, read-only index.
 type Index struct {
-	db  *sql.DB
-	tok Tokenizer
+	db       *sql.DB
+	tok      Tokenizer
+	selected *totals // of the visible declarations, if not every one is
 }
 
 // sqliteDSN constructs a file URI without allowing
@@ -390,7 +421,7 @@ func (ix *Index) Close() error {
 // dotted component as its candidates.
 func (ix *Index) Lookup(name string) (*Envelope, error) {
 	rows, err := ix.db.Query(`select name, qualname, kind, signature, docstring, file, line, end_line, key, unresolved
-		from decls where name = ?1 or key = ?1 order by id`, name)
+		from decls d where (name = ?1 or key = ?1) and `+ix.visible("d.id")+` order by `+ix.position("d.id"), name)
 	if err != nil {
 		return nil, err
 	}
@@ -428,7 +459,7 @@ func (ix *Index) Edges(key string) ([]Edge, error) {
 		join edges e on e.src = d.id
 		join edge_kinds k on k.id = e.kind
 		join targets t on t.id = e.dst
-		where d.key = ? order by k.name, t.key`, key)
+		where d.key = ? and `+ix.visible("d.id")+` order by k.name, t.key`, key)
 	if err != nil {
 		return nil, err
 	}
@@ -452,7 +483,7 @@ func (ix *Index) Sources(key, kind string) ([]string, error) {
 		join edges e on e.dst = t.id
 		join edge_kinds k on k.id = e.kind
 		join decls d on d.id = e.src
-		where t.key = ? and k.name = ? order by d.key`, key, kind)
+		where t.key = ? and k.name = ? and `+ix.visible("d.id")+` order by d.key`, key, kind)
 	if err != nil {
 		return nil, err
 	}
@@ -469,8 +500,8 @@ func (ix *Index) Sources(key, kind string) ([]string, error) {
 }
 
 func (ix *Index) candidates(final string) ([]string, error) {
-	rows, err := ix.db.Query(`select distinct name from decls
-		where final = ? order by name`, final)
+	rows, err := ix.db.Query(`select distinct name from decls d
+		where final = ? and `+ix.visible("d.id")+` order by name`, final)
 	if err != nil {
 		return nil, err
 	}
@@ -503,6 +534,7 @@ const (
 // A posting is a declaration that has a term.
 type posting struct {
 	id   int64
+	pos  int64   // orders the declarations of an index
 	rank float64 // of the term alone, as its index ranks it
 	size float64 // terms in the declaration
 }
@@ -511,6 +543,7 @@ type posting struct {
 type hit struct {
 	index int
 	id    int64
+	pos   int64 // orders the declarations of an index
 	score float64
 	named bool // the query is its name or key
 }
@@ -546,44 +579,47 @@ func Search(query string, n int, indexes ...*Index) (*Envelope, error) {
 	}
 
 	var rows, size float64 // of all the indexes
-	local := make([]totals, len(indexes))
-	postings := make([][][]posting, len(indexes)) // by index, then term
+	local := make([]*stats, len(indexes))
 	for i, ix := range indexes {
 		var err error
-		if local[i], err = ix.totals(); err != nil {
+		if local[i], err = ix.stats(terms); err != nil {
 			return nil, err
 		}
-		rows += local[i].rows
-		size += local[i].size
-		for _, t := range terms {
-			ps, err := ix.postings(t)
-			if err != nil {
-				return nil, err
-			}
-			postings[i] = append(postings[i], ps)
-		}
+		rows += local[i].visible.rows
+		size += local[i].visible.size
 	}
 
-	scores := make([]map[int64]float64, len(indexes))
+	scores := make([]map[int64]*hit, len(indexes))
 	for i := range indexes {
-		scores[i] = make(map[int64]float64)
+		scores[i] = make(map[int64]*hit)
 	}
 	for t := range terms {
 		var with float64
 		for i := range indexes {
-			with += float64(len(postings[i][t]))
+			with += float64(len(local[i].postings[t]))
 		}
 		weight := idf(rows, with)
 		for i := range indexes {
-			ps := postings[i][t]
-			localWeight := idf(local[i].rows, float64(len(ps)))
-			for _, p := range ps {
-				// rank = weight × f×(k1+1) / (f + k), for the
-				// frequency f of the term in the declaration.
+			st := local[i]
+			localWeight := idf(st.all.rows, st.with[t])
+			for _, p := range st.postings[t] {
+				// rank = weight × f×(k1+1) / (f +
+				// k), for the frequency f of the
+				// term in the declaration, with the
+				// statistics of every declaration
+				// that the database has.
 				r := p.rank / localWeight
-				f := r * local[i].norm(p.size) / (bm25K1 + 1 - r)
+				// The column weights are integers. Undo rounding from
+				// the physical rank so adding hidden rows cannot break
+				// a tie in the selection.
+				f := math.Round(r * st.all.norm(p.size) / (bm25K1 + 1 - r))
 				k := bm25K1 * (1 - bm25B + bm25B*p.size*rows/size)
-				scores[i][p.id] += weight * f * (bm25K1 + 1) / (f + k)
+				h := scores[i][p.id]
+				if h == nil {
+					h = &hit{index: i, id: p.id, pos: p.pos}
+					scores[i][p.id] = h
+				}
+				h.score += weight * f * (bm25K1 + 1) / (f + k)
 			}
 		}
 	}
@@ -594,8 +630,9 @@ func Search(query string, n int, indexes ...*Index) (*Envelope, error) {
 		if err != nil {
 			return nil, err
 		}
-		for id, score := range scores[i] {
-			hits = append(hits, hit{i, id, score, slices.Contains(named, id)})
+		for _, h := range scores[i] {
+			h.named = slices.Contains(named, h.id)
+			hits = append(hits, *h)
 		}
 	}
 	slices.SortFunc(hits, func(a, b hit) int {
@@ -605,7 +642,7 @@ func Search(query string, n int, indexes ...*Index) (*Envelope, error) {
 			}
 			return 1
 		}
-		return cmp.Or(cmp.Compare(b.score, a.score), cmp.Compare(a.index, b.index), cmp.Compare(a.id, b.id))
+		return cmp.Or(cmp.Compare(b.score, a.score), cmp.Compare(a.index, b.index), cmp.Compare(a.pos, b.pos))
 	})
 	if n >= 0 && len(hits) > n {
 		hits = hits[:n]
@@ -632,7 +669,7 @@ func Search(query string, n int, indexes ...*Index) (*Envelope, error) {
 
 // named returns the ids of the declarations with the name or key.
 func (ix *Index) named(name string) ([]int64, error) {
-	rows, err := ix.db.Query("select id from decls where name = ?1 or key = ?1", name)
+	rows, err := ix.db.Query("select id from decls d where (name = ?1 or key = ?1) and "+ix.visible("d.id"), name)
 	if err != nil {
 		return nil, err
 	}
@@ -668,11 +705,53 @@ func (t totals) norm(size float64) float64 {
 	return bm25K1 * (1 - bm25B + bm25B*size*t.rows/t.size)
 }
 
-// totals reads the record FTS5 keeps of its averages: the number
-// of rows, then the number of terms in each column, as varints.
-func (ix *Index) totals() (totals, error) {
+// stats are what Search needs of an index for some terms.
+type stats struct {
+	all      totals      // of every declaration in the database
+	visible  totals      // of the declarations of the index
+	with     []float64   // by term, the declarations in the database that have it
+	postings [][]posting // by term, the declarations of the index that have it
+}
+
+// stats reads the statistics of the terms in one
+// transaction, so that ranks and totals agree while a
+// Store publishes.
+func (ix *Index) stats(terms []string) (*stats, error) {
+	tx, err := ix.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	st := new(stats)
+	if st.all, err = readTotals(tx); err != nil {
+		return nil, err
+	}
+	st.visible = st.all
+	if ix.selected != nil {
+		st.visible = *ix.selected
+	}
+	for _, t := range terms {
+		ps, with, err := ix.postings(tx, t)
+		if err != nil {
+			return nil, err
+		}
+		st.postings = append(st.postings, ps)
+		st.with = append(st.with, with)
+	}
+	return st, nil
+}
+
+// readTotals reads the record FTS5 keeps of
+// its averages: the number of rows, then the
+// number of terms in each column, as varints.
+// A database that never had a row has none.
+func readTotals(tx *sql.Tx) (totals, error) {
 	var block []byte
-	if err := ix.db.QueryRow("select block from fts_data where id = 1").Scan(&block); err != nil {
+	err := tx.QueryRow("select block from fts_data where id = 1").Scan(&block)
+	if errors.Is(err, sql.ErrNoRows) {
+		return totals{}, nil
+	}
+	if err != nil {
 		return totals{}, fmt.Errorf("indexing: totals: %w", err)
 	}
 	var t totals
@@ -685,30 +764,48 @@ func (ix *Index) totals() (totals, error) {
 	return t, nil
 }
 
-// postings returns the declarations that have the term.
-func (ix *Index) postings(term string) ([]posting, error) {
-	rows, err := ix.db.Query(`select fts.rowid, -rank, s.sz
+// postings returns the declarations of ix that have the term, and the number of
+// declarations in the database that have it.
+func (ix *Index) postings(tx *sql.Tx, term string) ([]posting, float64, error) {
+	rows, err := tx.Query(`select fts.rowid, -rank, s.sz, `+ix.visible("fts.rowid")+`, `+ix.position("fts.rowid")+`
 		from fts join fts_docsize s on s.id = fts.rowid
 		where fts match ?`, matchExpr([]string{term}))
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
 	var out []posting
+	var with float64
 	for rows.Next() {
 		var p posting
 		var sizes []byte
-		if err := rows.Scan(&p.id, &p.rank, &sizes); err != nil {
-			return nil, err
+		var visible bool
+		var pos sql.NullInt64 // of a declaration that is not visible
+		if err := rows.Scan(&p.id, &p.rank, &sizes, &visible, &pos); err != nil {
+			return nil, 0, err
 		}
-		for len(sizes) > 0 {
-			var n float64
-			n, sizes = varint(sizes)
-			p.size += n
+		with++
+		if !visible {
+			continue
 		}
+		p.pos = pos.Int64
+		p.size = docsize(sizes)
 		out = append(out, p)
 	}
-	return out, rows.Err()
+	return out, with, rows.Err()
+}
+
+// docsize sums the varints of a row of
+// fts_docsize: the number of terms in
+// each column of a declaration.
+func docsize(b []byte) float64 {
+	var size float64
+	for len(b) > 0 {
+		var n float64
+		n, b = varint(b)
+		size += n
+	}
+	return size
 }
 
 // varint reads one SQLite varint from the front of b: seven bits
@@ -738,15 +835,20 @@ func (ix *Index) matches(expr string, ids []int64) (map[int64]Match, error) {
 			d.end_line, d.key, d.unresolved, snippet(fts, 2, '', '', '…', 16)
 		from fts join decls d on d.id = fts.rowid
 		where fts match ?`
-	// Few enough to name; otherwise every match is read.
-	if len(ids) <= 500 {
-		list := make([]string, len(ids))
-		for i, id := range ids {
-			list[i] = strconv.FormatInt(id, 10)
-		}
-		query += " and fts.rowid in (" + strings.Join(list, ",") + ")"
+	// Always restrict materialization to
+	// the requested rows. For a large list,
+	// unary + keeps SQLite from restarting
+	// the FTS search for each id.
+	rowid := "fts.rowid"
+	if len(ids) > 500 {
+		rowid = "+fts.rowid"
 	}
-	rows, err := ix.db.Query(query, expr)
+	list, err := json.Marshal(ids)
+	if err != nil {
+		return nil, err
+	}
+	query += " and " + rowid + " in (select value from json_each(?))"
+	rows, err := ix.db.Query(query, expr, string(list))
 	if err != nil {
 		return nil, err
 	}
