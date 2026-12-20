@@ -41,7 +41,7 @@ type decl struct {
 }
 
 // dump calls emit with each declaration of mods, one call at a time.
-func dump(ctx context.Context, root string, mods []module, emit func(decl) error) error {
+func dump(ctx context.Context, root string, mods []module, args []string, emit func(decl) error) error {
 	dir, err := os.MkdirTemp("", "leandoc-dump-")
 	if err != nil {
 		return err
@@ -58,18 +58,18 @@ func dump(ctx context.Context, root string, mods []module, emit func(decl) error
 		for i, m := range lib {
 			names[i] = m.name
 		}
-		if err := runDump(ctx, root, script, list, names, emit); err != nil {
+		if err := runDump(ctx, root, script, list, names, args, emit); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func runDump(ctx context.Context, root, script, list string, mods []string, emit func(decl) error) error {
+func runDump(ctx context.Context, root, script, list string, mods, args []string, emit func(decl) error) error {
 	if err := os.WriteFile(list, []byte(strings.Join(mods, "\n")+"\n"), 0o644); err != nil {
 		return err
 	}
-	cmd := exec.CommandContext(ctx, "lake", "env", "lean", "--run", script, list)
+	cmd := exec.CommandContext(ctx, "lake", append([]string{"env", "lean", "--run", script, list}, args...)...)
 	cmd.Dir = root
 	// lake env runs lean as a child, which outlives lake
 	// unless the group is killed.
@@ -124,10 +124,10 @@ func runDump(ctx context.Context, root, script, list string, mods []string, emit
 	// import, before printing any records. Split only then.
 	if len(mods) > 1 && strings.Contains(msg, "environment already contains") {
 		mid := len(mods) / 2
-		if err := runDump(ctx, root, script, list, mods[:mid], emit); err != nil {
+		if err := runDump(ctx, root, script, list, mods[:mid], args, emit); err != nil {
 			return err
 		}
-		return runDump(ctx, root, script, list, mods[mid:], emit)
+		return runDump(ctx, root, script, list, mods[mid:], args, emit)
 	}
 	if waitErr == nil {
 		waitErr = errors.New("unexpected output")

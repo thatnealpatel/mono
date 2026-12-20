@@ -150,6 +150,7 @@ type module struct {
 	path string // compiled .olean
 	name string // dotted, as in an import
 	hash string // changes when the build does
+	ir   string // executable extensions used by the project renderer
 }
 
 // A lib that is missing has not been built.
@@ -179,51 +180,70 @@ func modulesIn(lib string) ([]module, error) {
 	return mods, err
 }
 
-// moduleHash identifies the compiled
-// declaration, its proof, and its source
-// positions. A restored hash may lack
-// leading zeroes.
-func moduleHash(path string) (string, error) {
-	var hash string
-	for _, part := range []string{"", ".server", ".private"} {
-		h, err := os.ReadFile(path + part + ".hash")
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return "", err
-		}
-		if len(h) != 0 {
-			hash += part + ":" + strings.TrimLeft(strings.TrimSpace(string(h)), "0") + ";"
-		}
-	}
-	if hash == "" {
-		// Toolchains ship without hashes.
-		// Don't share a timestamp match across
-		// checkouts.
-		info, err := os.Stat(path)
-		if err != nil {
-			return "", err
-		}
-		return fmt.Sprintf("%s:%d@%d", path, info.Size(), info.ModTime().UnixNano()), nil
-	}
-	// A generated declaration can take its lines from an import even when
-	// this module's own output is unchanged.
-	data, err := os.ReadFile(strings.TrimSuffix(path, ".olean") + ".trace")
+// identify reads Lake's output identities
+// together from the build trace. The
+// import trace also matters: a generated
+// theorem's source range can move without
+// changing its own .olean. Restores may
+// omit leading zeroes.
+func (m *module) identify() error {
+	data, err := os.ReadFile(strings.TrimSuffix(m.path, ".olean") + ".trace")
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return "", err
+		return err
 	}
 	var trace struct {
-		DepHash string `json:"depHash"`
+		DepHash string
+		Outputs struct {
+			O     []string
+			R, RS string
+		}
 	}
-	if json.Unmarshal(data, &trace) == nil {
-		hash += trace.DepHash
+	if len(data) > 0 {
+		if err := json.Unmarshal(data, &trace); err != nil {
+			return fmt.Errorf("reading trace for %s: %w", m.name, err)
+		}
 	}
-	return hash, nil
+	m.ir = trace.Outputs.R + ":" + trace.Outputs.RS
+	var hash string
+	for _, file := range trace.Outputs.O {
+		h, part, ok := strings.Cut(file, ".olean")
+		if !ok {
+			return fmt.Errorf("unexpected output %q for %s", file, m.name)
+		}
+		hash += part + ":" + strings.TrimLeft(h, "0") + ";"
+	}
+	if hash == "" {
+		// Some caches restore the sidecars without the
+		// output list.
+		for _, part := range []string{"", ".server", ".private"} {
+			h, err := os.ReadFile(m.path + part + ".hash")
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
+			if len(h) != 0 {
+				hash += part + ":" + strings.TrimLeft(strings.TrimSpace(string(h)), "0") + ";"
+			}
+		}
+	}
+	m.hash = hash + trace.DepHash
+	if hash == "" {
+		// Toolchains ship without hashes. Do not share a
+		// timestamp match across checkouts.
+		info, err := os.Stat(m.path)
+		if err != nil {
+			return err
+		}
+		m.hash = fmt.Sprintf("%s:%d@%d", m.path, info.Size(), info.ModTime().UnixNano())
+	}
+	return nil
 }
 
 // A corpus is the set of modules that share one index.
 type corpus struct {
-	kind string // "toolchain", "packages", or "project"
-	id   string
-	mods []module
+	kind    string // "toolchain", "packages", or "project"
+	id      string
+	mods    []module
+	mathlib bool // use the external Mathlib renderer for project records
 }
 
 func (c *corpus) key() string {
@@ -282,15 +302,17 @@ func corpora(root string, env *lakeEnv, projectOnly bool) ([]*corpus, error) {
 				continue
 			}
 			seen[m.name] = true
-			if projectOnly && c != project {
+			if projectOnly && c == toolchain {
 				continue
 			}
-			m.hash, err = moduleHash(m.path)
-			if err != nil {
+			if err := m.identify(); err != nil {
 				return nil, err
 			}
 			c.mods = append(c.mods, m)
 		}
+	}
+	if err := projectKeys(project, packages); err != nil {
+		return nil, err
 	}
 	if projectOnly {
 		return []*corpus{project}, nil

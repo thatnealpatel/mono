@@ -142,12 +142,14 @@
 //
 // # Reference: indexing
 //
-// Checkouts with the same toolchain and compiled project share a
-// project index. Each dependency library has its own shared index, so
-// a change to the project does not require indexing Mathlib again.
-// The first command after a build indexes what changed. Only one
-// command builds indexes at a time; warm queries do not wait for it.
-// Indexes live in the user cache, normally ~/.cache/leandoc.
+// A project selects the compiled module versions visible in its build.
+// Checkouts share declarations, references, and search terms for unchanged
+// modules. A changed private proof can also invalidate its importers.
+// Dependencies and the toolchain have their own indexes.
+//
+// The first query after a build extracts missing modules. Only one command
+// extracts at a time; warm queries do not wait for it. Indexes live in the
+// user cache, normally ~/.cache/leandoc.
 //
 // # Reference: flags and exit status
 //

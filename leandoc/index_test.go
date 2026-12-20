@@ -97,7 +97,7 @@ func openFixture(t *testing.T, root string, toolchain ...string) *catalog {
 		if len(c.mods) == 0 {
 			continue
 		}
-		ix, err := openCorpus(t.Context(), root, cache, c, io.Discard)
+		ix, err := cat.openCorpus(t.Context(), cache, c, io.Discard)
 		if err != nil {
 			t.Fatalf("%s: %v", c.kind, err)
 		}
@@ -777,7 +777,6 @@ func TestConcurrentBuild(t *testing.T) {
 		t.Fatal(err)
 	}
 	project := all[0]
-	project.mods = slices.DeleteFunc(project.mods, func(m module) bool { return m.name != "Demo.Basic" })
 
 	// Read the start of the build. The
 	// builder holds the lock until we read
@@ -786,7 +785,9 @@ func TestConcurrentBuild(t *testing.T) {
 	r, w := io.Pipe()
 	defer r.Close()
 	go func() {
-		ix, err := openCorpus(t.Context(), root, cache, project, w)
+		cat := &catalog{root: root, env: env}
+		defer cat.Close()
+		ix, err := cat.openCorpus(t.Context(), cache, project, w)
 		if err == nil {
 			ix.Close()
 		}
@@ -805,7 +806,9 @@ func TestConcurrentBuild(t *testing.T) {
 	var stderr bytes.Buffer
 	// Break the deadlock if the waiter ignores cancellation.
 	guard := time.AfterFunc(5*time.Second, func() { r.Close() })
-	ix, err := openCorpus(ctx, root, cache, other, &stderr)
+	cat := &catalog{root: root, env: env}
+	defer cat.Close()
+	ix, err := cat.openCorpus(ctx, cache, other, &stderr)
 	guard.Stop()
 	if ix != nil {
 		ix.Close()
@@ -817,7 +820,7 @@ func TestConcurrentBuild(t *testing.T) {
 		t.Fatal(err)
 	}
 	stderr.Reset()
-	ix, err = openCorpus(t.Context(), root, cache, project, &stderr)
+	ix, err = cat.openCorpus(t.Context(), cache, project, &stderr)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -905,6 +908,53 @@ fi
 	check(checkout("d", "42"), "Demo\nDemo\n")
 }
 
+func TestProjectKeys(t *testing.T) {
+	root := realTempDir(t)
+	env := &lakeEnv{sysroot: filepath.Join(root, "lean"), libs: []string{root}}
+	write := func(file, text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, file), []byte(text), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{"A", "B", "C", "D"} {
+		write(name+".olean", "")
+		write(name+".trace", `{"outputs":{"o":["a.olean"]}}`)
+		write(name+".ilean", `{"directImports":[]}`)
+	}
+	write("A.ilean", `{"decls":{"directImports":[1,2,3]},"directImports":[["B",false,false,false]]}`)
+	write("B.ilean", `{"directImports":[["C",false,false,false]]}`)
+	keys := func() []module {
+		t.Helper()
+		sets, err := corpora(root, env, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sets[0].mods
+	}
+	a := keys()
+	write("C.trace", `{"outputs":{"o":["000a.olean"]}}`)
+	if !slices.Equal(a, keys()) {
+		t.Fatal("zero padding changed a key")
+	}
+	write("C.trace", `{"outputs":{"o":["a.olean","b.olean.private"]}}`)
+	for i, m := range keys() {
+		if (a[i].hash == m.hash) != (m.name == "D") {
+			t.Errorf("unexpected invalidation of %s", m.name)
+		}
+	}
+	// Without import metadata it is not safe to reuse an apparently
+	// unchanged importer after another module's private body changes.
+	if err := os.Remove(filepath.Join(root, "B.ilean")); err != nil {
+		t.Fatal(err)
+	}
+	b := keys()
+	write("C.trace", `{"outputs":{"o":["a.olean","c.olean.private"]}}`)
+	if b[0].hash == keys()[0].hash {
+		t.Error("reused A without knowing B's imports")
+	}
+}
+
 func TestRebuild(t *testing.T) {
 	root := fixture(t)
 	peer := fixture(t)
@@ -937,7 +987,7 @@ func TestRebuild(t *testing.T) {
 	if got := indexes(); !slices.Equal(got, first) {
 		t.Fatalf("second checkout has indexes %v, want %v", got, first)
 	}
-	if again, err := os.Stat(first[0]); err != nil || !again.ModTime().Equal(built.ModTime()) {
+	if again, err := os.Stat(first[0]); err != nil || !os.SameFile(again, built) {
 		t.Errorf("index was rebuilt for an unchanged build: %v, %v", again, err)
 	}
 
@@ -964,8 +1014,8 @@ func TestRebuild(t *testing.T) {
 	if got := exact(t, cat, "Demo.added"); got.Line != 13 {
 		t.Errorf("Demo.added = %+v, want line 13", got)
 	}
-	if second := indexes(); len(second) != 2 || !slices.Contains(second, first[0]) {
-		t.Errorf("indexes = %v, want a new index alongside %v", second, first)
+	if second := indexes(); !slices.Equal(second, first) {
+		t.Errorf("indexes = %v, want the same store %v", second, first)
 	}
 	cat.Close()
 
@@ -984,6 +1034,96 @@ func TestRebuild(t *testing.T) {
 	lakeBuild(t, root)
 	if got, want := exact(t, openFixture(t, root), "Demo.added").Line, 14; got != want {
 		t.Errorf("Demo.added is at line %d after its lines moved, want %d", got, want)
+	}
+}
+
+// TestProjectSelection exercises two
+// builds sharing a store. Check the
+// input to Lean as well as the results:
+// a redundant full dump would otherwise
+// give the right answers.
+func TestProjectSelection(t *testing.T) {
+	root := fixture(t)
+	lake, err := exec.LookPath("lake")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := realTempDir(t)
+	log := filepath.Join(bin, "imports")
+	t.Setenv("LAKE_LOG", log)
+	t.Setenv("REAL_LAKE", lake)
+	wrapper := `#!/bin/sh
+if [ "$2" = lean ]; then cat "$5" >> "$LAKE_LOG"; fi
+exec "$REAL_LAKE" "$@"
+`
+	if err := os.WriteFile(filepath.Join(bin, "lake"), []byte(wrapper), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	edit := func(file, text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(root, "Src", "Demo", file+".lean"), []byte(text), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	proof := func(h string) {
+		edit("Expose", "module\nnamespace Demo\npublic theorem h1 : 1 < 2 := by decide\n"+
+			"public theorem h2 : 1 < 2 := Nat.lt_succ_self 1\n"+
+			"@[expose] public def one : Fin 2 := ⟨1, by have := "+h+"; exact this⟩\nend Demo\n")
+	}
+	// Lean can merge same-type theorems without reporting a clash. A lookup
+	// by name in that joint environment loses one docstring.
+	edit("Left", "/-- Left. -/\ntheorem Demo.same : 1 < 2 := by decide\n")
+	edit("Right", "\n/-- Right. -/\ntheorem Demo.same : 1 < 2 := Nat.lt_succ_self 1\n")
+	proof("h1")
+	edit("Exposed", "module\npublic import Demo.Expose\nnamespace Demo\n"+
+		"public theorem exposed : one.val = 1 := by unfold one; rfl\nend Demo\n")
+	lakeBuild(t, root)
+	a := openFixture(t, root)
+	check := func(cat *catalog, h string) {
+		t.Helper()
+		twins, err := cat.lookup("Demo.same")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(twins.Matches) != 2 || twins.Matches[0].Docstring != "Left." || twins.Matches[1].Docstring != "Right." || twins.Matches[0].Line != 1 || twins.Matches[1].Line != 2 {
+			t.Errorf("same-type theorems: %+v", twins.Matches)
+		}
+		edges, err := cat.edges("Demo.exposed")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Contains(edges, indexing.Edge{To: h, Kind: edgeValue}) {
+			t.Errorf("%s: got edges %v", h, edges)
+		}
+		if m := exact(t, cat, "Demo.second_eq"); m.Signature != "Demo.second_eq : Demo.second = 2" {
+			t.Errorf("sibling notation leaked: %s", m.Signature)
+		}
+	}
+	check(a, "Demo.h1")
+	proof("h2")
+	edit("Note", "import Demo.Basic\nnotation \"SECOND\" => Demo.second\n")
+	lakeBuild(t, root)
+	if err := os.Remove(log); err != nil {
+		t.Fatal(err)
+	}
+	b := openFixture(t, root)
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Fields(string(data)); !slices.Equal(got, []string{"Demo.Expose", "Demo.Exposed", "Demo.Note"}) {
+		t.Errorf("dumped %v", got)
+	}
+	check(b, "Demo.h2")
+	check(a, "Demo.h1")
+	// A cold dump with the sibling present must
+	// give the same results.
+	t.Setenv("XDG_CACHE_HOME", realTempDir(t))
+	fresh := openFixture(t, root)
+	check(fresh, "Demo.h2")
+	if got, want := query(t, b, "second"), query(t, fresh, "second"); !reflect.DeepEqual(got, want) {
+		t.Errorf("incremental query = %+v, fresh = %+v", got, want)
 	}
 }
 

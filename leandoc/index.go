@@ -51,7 +51,7 @@ func openCatalog(ctx context.Context, root string, projectOnly bool, stderr io.W
 			}
 			continue
 		}
-		ix, err := openCorpus(ctx, root, cache, c, stderr)
+		ix, err := cat.openCorpus(ctx, cache, c, stderr)
 		if err != nil {
 			cat.Close()
 			return nil, fmt.Errorf("%s: %w", c.kind, err)
@@ -70,15 +70,40 @@ func (cat *catalog) Close() {
 	}
 }
 
-func openCorpus(ctx context.Context, root, cache string, c *corpus, stderr io.Writer) (*indexing.Index, error) {
-	path := filepath.Join(cache, c.kind+"-"+c.id+"-"+c.key()+".db")
-	ix, err := indexing.Open(path, LeanTokenizer{})
-	if err == nil {
+func (cat *catalog) openCorpus(ctx context.Context, cache string, c *corpus, stderr io.Writer) (*indexing.Index, error) {
+	var store *indexing.Store
+	var missing, keys []string
+	var path string
+	if c.kind == "project" {
+		var err error
+		store, err = indexing.OpenStore(filepath.Join(cache, "project-"+c.id+".db"), LeanTokenizer{})
+		if err != nil {
+			return nil, err
+		}
+		defer store.Close()
+		for _, m := range c.mods {
+			keys = append(keys, m.hash)
+		}
+	} else {
+		path = filepath.Join(cache, c.kind+"-"+c.id+"-"+c.key()+".db")
+	}
+	open := func() (*indexing.Index, error) {
+		if store != nil {
+			var err error
+			missing, err = store.Missing(keys)
+			if err != nil || len(missing) > 0 {
+				return nil, err
+			}
+			return store.Select(keys)
+		}
+		ix, err := indexing.Open(path, LeanTokenizer{})
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			fmt.Fprintf(stderr, "leandoc: discarding %s: %v\n", path, err)
+		}
 		return ix, nil
 	}
-	if !errors.Is(err, fs.ErrNotExist) {
-		// An index from another schema is rebuilt.
-		fmt.Fprintf(stderr, "leandoc: discarding %s: %v\n", path, err)
+	if ix, err := open(); ix != nil || err != nil {
+		return ix, err
 	}
 
 	// Even unrelated cold indexes compete for the same memory.
@@ -96,8 +121,8 @@ func openCorpus(ctx context.Context, root, cache string, c *corpus, stderr io.Wr
 			return nil, err
 		}
 		// Our index may be ready even if another build has the lock.
-		if ix, err := indexing.Open(path, LeanTokenizer{}); err == nil {
-			return ix, nil
+		if ix, err := open(); ix != nil || err != nil {
+			return ix, err
 		}
 		if err == nil {
 			break
@@ -112,7 +137,13 @@ func openCorpus(ctx context.Context, root, cache string, c *corpus, stderr io.Wr
 		}
 	}
 
-	if err := buildCorpus(ctx, root, path, c, stderr); err != nil {
+	if store != nil {
+		if err := cat.buildProject(ctx, store, c, missing, stderr); err != nil {
+			return nil, err
+		}
+		return store.Select(keys)
+	}
+	if err := buildCorpus(ctx, cat.root, path, c, stderr); err != nil {
 		return nil, err
 	}
 	return indexing.Open(path, LeanTokenizer{})
@@ -140,7 +171,7 @@ func buildCorpus(ctx context.Context, root, path string, c *corpus, stderr io.Wr
 		return fmt.Sprintf("leandoc: indexing %d %s modules: %d declarations in %s",
 			len(c.mods), label, n.Load(), time.Since(start).Round(time.Second))
 	})
-	err = dump(ctx, root, c.mods, func(d decl) error {
+	err = dump(ctx, root, c.mods, nil, func(d decl) error {
 		if d.Source != d.Module {
 			if made[d.Key] {
 				return nil
@@ -160,11 +191,11 @@ func buildCorpus(ctx context.Context, root, path string, c *corpus, stderr io.Wr
 	// old key.
 	if c.kind != "toolchain" {
 		for _, m := range c.mods {
-			got, err := moduleHash(m.path)
-			if err != nil {
+			want := m.hash
+			if err := m.identify(); err != nil {
 				return err
 			}
-			if got != m.hash {
+			if m.hash != want {
 				return fmt.Errorf("%s changed during indexing; retry after the build", m.name)
 			}
 		}
