@@ -23,6 +23,7 @@ func TestStylesheet(t *testing.T) {
 		"padding-left: 2rem;", "border-left: 0.25rem solid #8a8a8a;",
 		"color: #0e7187;", "color: #008000;", "background: #ffffe1;",
 		".markdown pre code *", "border-collapse: collapse;", "border: 1px solid #8a8a8a;",
+		"white-space: nowrap;",
 		`.markdown math[display="block"]`,
 		`.markdown mtable.aligned > mtr > mtd`,
 		`justify-items: end;`, `justify-items: start;`,
